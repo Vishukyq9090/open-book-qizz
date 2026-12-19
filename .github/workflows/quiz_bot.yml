@@ -5,7 +5,7 @@ on:
     branches:
       - main
   schedule:
-    - cron: '52 */5 * * *'
+    - cron: '15 */6 * * *'
   workflow_dispatch:
 
 permissions:
@@ -14,7 +14,7 @@ permissions:
 
 concurrency:
   group: professor-quiz-bot-live
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name != 'schedule' }}
 
 jobs:
   run-quiz-bot:
@@ -23,14 +23,28 @@ jobs:
     steps:
       - name: Checkout Code
         uses: actions/checkout@v6
+
       - name: Setup Node.js
         uses: actions/setup-node@v6
         with:
           node-version: '22'
           package-manager-cache: false
-      - name: Install and Build
+
+      - name: Cache node_modules
+        id: cache-deps
+        uses: actions/cache@v4
+        with:
+          path: node_modules
+          key: ${{ runner.os }}-node22-${{ hashFiles('package.json') }}
+
+      - name: Install Dependencies
+        if: steps.cache-deps.outputs.cache-hit != 'true'
+        run: npm install --no-audit --no-fund
+
+      - name: Build TypeScript
         id: build
-        run: npm install && npm run build
+        run: npm run build
+
       - name: Run Bot
         id: run_bot
         env:
@@ -38,7 +52,8 @@ jobs:
           ADMIN_ID: ${{ secrets.ADMIN_ID || '7412791600' }}
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
-        run: timeout --signal=SIGTERM --kill-after=15s 19800s npm start || true
+        run: timeout --signal=SIGTERM --kill-after=20s 19500s npm start || true
+
       - name: Auto Restart Next Session
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         env:
