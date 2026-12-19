@@ -1,0 +1,59 @@
+name: Audit Existing Questions
+
+on:
+  workflow_dispatch:
+    inputs:
+      limit:
+        description: 'Number of approved questions to audit'
+        required: true
+        default: '100'
+      batch:
+        description: 'Questions per Groq API call (1-15)'
+        required: true
+        default: '10'
+      subject:
+        description: 'Optional subject filter (leave blank for all)'
+        required: false
+        default: ''
+      dry_run:
+        description: 'Dry run (true = preview only, false = update status)'
+        required: true
+        default: 'true'
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v6
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          package-manager-cache: false
+
+      - name: Install Dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Run Question Auditor
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          LIMIT: ${{ inputs.limit }}
+          BATCH: ${{ inputs.batch }}
+          SUBJECT: ${{ inputs.subject }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          ARGS="--limit=${LIMIT} --batch=${BATCH}"
+          if [ -n "${SUBJECT}" ]; then
+            ARGS="${ARGS} --subject=${SUBJECT}"
+          fi
+          if [ "${DRY_RUN}" = "true" ]; then
+            ARGS="${ARGS} --dry-run"
+          fi
+          node scripts/audit_questions.mjs ${ARGS}
