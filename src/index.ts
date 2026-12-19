@@ -415,7 +415,9 @@ const initDB = async (): Promise<boolean> => {
       "CREATE INDEX IF NOT EXISTS idx_questions_sub_topic_id ON questions(subject, topic, id DESC)",
       "CREATE INDEX IF NOT EXISTS idx_questions_sub_diff_pyq_rand ON questions(subject, difficulty, is_pyq, rand_key) WHERE status IN ('approved', 'verified')",
       "CREATE INDEX IF NOT EXISTS idx_questions_sub_rand ON questions(subject, rand_key) WHERE status IN ('approved', 'verified')",
-      "CREATE INDEX IF NOT EXISTS idx_questions_global_rand ON questions(rand_key) WHERE status IN ('approved', 'verified')",
+      "CREATE INDEX IF NOT EXISTS idx_questions_verified_pick ON questions(subject, difficulty, is_pyq, rand_key) WHERE status = 'verified'",
+      "CREATE INDEX IF NOT EXISTS idx_questions_verified_sub_rand ON questions(subject, rand_key) WHERE status = 'verified'",
+      "CREATE INDEX IF NOT EXISTS idx_questions_verified_global_rand ON questions(rand_key) WHERE status = 'verified'",
       "CREATE INDEX IF NOT EXISTS idx_questions_status_sub ON questions(status, subject)",
       "CREATE TABLE IF NOT EXISTS question_reports (id BIGSERIAL PRIMARY KEY, question_id INT NOT NULL REFERENCES questions(id) ON DELETE CASCADE, reporter_telegram_id BIGINT, reason TEXT, status TEXT NOT NULL DEFAULT 'open', created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())",
       "CREATE TABLE IF NOT EXISTS syllabus_progress (subject TEXT PRIMARY KEY, topic_index INT DEFAULT 0, cycles_completed INT DEFAULT 0)",
@@ -532,9 +534,11 @@ const fetchQuestionsFast = async (
     op: '>=' | '<',
     pivot: number,
     take: number,
-    excludeIds: number[]
+    excludeIds: number[],
+    verifiedOnly: boolean
   ): Promise<any[]> => {
-    const conds: string[] = ["q.status IN ('approved', 'verified')", `q.rand_key ${op} $1`];
+    const statusCond = verifiedOnly ? "q.status = 'verified'" : "q.status IN ('approved', 'verified')";
+    const conds: string[] = [statusCond, `q.rand_key ${op} $1`];
     const params: any[] = [pivot];
     let idx = 2;
 
@@ -575,11 +579,30 @@ const fetchQuestionsFast = async (
   ): Promise<any[]> => {
     if (take <= 0) return [];
     const pivot = Math.random();
-    const first = await runRangeSeek(sub, diff, pyqFilter, excludeAsked, '>=', pivot, take, alreadySeen);
-    if (first.length >= take) return first;
-    const seenIds = [...alreadySeen, ...first.map((q) => Number(q.id))];
-    const wrapped = await runRangeSeek(sub, diff, pyqFilter, excludeAsked, '<', pivot, take - first.length, seenIds);
-    return [...first, ...wrapped];
+    // Always prioritize strictly verified questions first (uses lean verified-only partial index)
+    const vFirst = await runRangeSeek(sub, diff, pyqFilter, excludeAsked, '>=', pivot, take, alreadySeen, true);
+    const collected = [...vFirst];
+    if (collected.length < take) {
+      const vWrap = await runRangeSeek(
+        sub, diff, pyqFilter, excludeAsked, '<', pivot, take - collected.length,
+        [...alreadySeen, ...collected.map((q) => Number(q.id))], true
+      );
+      collected.push(...vWrap);
+    }
+    if (collected.length >= take) return collected;
+
+    // Fallback to legacy 'approved' rows only until enough 'verified' rows exist in this slice
+    const seenIds = [...alreadySeen, ...collected.map((q) => Number(q.id))];
+    const aFirst = await runRangeSeek(sub, diff, pyqFilter, excludeAsked, '>=', pivot, take - collected.length, seenIds, false);
+    collected.push(...aFirst);
+    if (collected.length < take) {
+      const aWrap = await runRangeSeek(
+        sub, diff, pyqFilter, excludeAsked, '<', pivot, take - collected.length,
+        [...alreadySeen, ...collected.map((q) => Number(q.id))], false
+      );
+      collected.push(...aWrap);
+    }
+    return collected;
   };
 
   const queryTier = async (sub: string | null, diff: string | null, excludeAsked: boolean, take: number) => {
@@ -668,9 +691,14 @@ const buildGroupTestDeck = async (chatId: number, subject: string, needed: numbe
     }
   }
 
-  // Last-resort fallback if subject has very few Qs (indexed rand_key seek)
+  // Last-resort fallback: try verified-only global index first, then approved
   if (deck.length === 0) {
     const pivot = Math.random();
+    const vRes = await pool.query(
+      "SELECT * FROM questions WHERE status = 'verified' AND rand_key >= $1 ORDER BY rand_key ASC LIMIT $2",
+      [pivot, needed]
+    ).catch(() => ({ rows: [] }));
+    if (vRes.rows.length > 0) return vRes.rows;
     const anyRes = await pool.query(
       "SELECT * FROM questions WHERE status IN ('approved', 'verified') AND rand_key >= $1 ORDER BY rand_key ASC LIMIT $2",
       [pivot, needed]
@@ -951,6 +979,7 @@ const deliverOfflineTestPaper = async (chatId: number, subject: string, asTextOn
     '</body></html>'
   ].join('\n');
 
+  const verifiedCount = rows.filter((q) => q.status === 'verified').length;
   const htmlBuf = Buffer.from(htmlContent, 'utf-8');
   await bot.telegram.sendDocument(
     chatId,
@@ -961,6 +990,7 @@ const deliverOfflineTestPaper = async (chatId: number, subject: string, asTextOn
         '📄 *A4 Coaching Test Paper (' + normSub + ')*\n' +
         '━━━━━━━━━━━━━━━━━━━━━\n' +
         '✅ *शामिल हैं:* 2-Column ' + rows.length + ' Questions + OMR Sheet + Answer Key\n' +
+        '🔎 *Verified Status:* ' + verifiedCount + '/' + rows.length + ' AI-Audited Verified\n' +
         '🖨️ *कैसे प्रिंट करें:* फाइल खोलकर ऊपर *हरे बटन (Save as A4 PDF / Print)* पर क्लिक करें।',
       parse_mode: 'Markdown',
       ...Markup.inlineKeyboard([
@@ -1385,7 +1415,9 @@ const saveQuestionsToDB = async (
       correct_option: item.cOpt
     });
 
-    const rowStatus = verifierRan ? 'approved' : 'pending_review';
+    const rowStatus = verifierRan ? 'verified' : 'pending_review';
+    const vBy = verifierRan && verifierCtx ? `groq-seeder:${verifierCtx.model}` : null;
+    const vAt = verifierRan ? new Date() : null;
     // Never mark AI-generated questions as real PYQs without authoritative source import
     validRows.push([
       normSub,
@@ -1403,7 +1435,9 @@ const saveQuestionsToDB = async (
       item.diff,
       language,
       rowStatus,
-      false
+      false,
+      vBy,
+      vAt
     ]);
   }
 
@@ -1415,12 +1449,12 @@ const saveQuestionsToDB = async (
   const flatParams: any[] = [];
   let p = 1;
   for (const r of validRows) {
-    placeholders.push(`($${p++},$${p++},$${p++},$${p++},$${p++},$${p++},$${p++},$${p++},$${p++},$${p++},$${p++},$${p++},$${p++},$${p++},$${p++},$${p++})`);
+    placeholders.push(`($${p++},$${p++},$${p++},$${p++},$${p++},$${p++},$${p++},$${p++},$${p++},$${p++},$${p++},$${p++},$${p++},$${p++},$${p++},$${p++},$${p++},$${p++})`);
     flatParams.push(...r);
   }
 
   const bulkSql =
-    'INSERT INTO questions (subject, topic, exam_type, question_text, q_hash, option_a, option_b, option_c, option_d, correct_option, explanation, difficulty, difficulty_level, language, status, is_pyq) ' +
+    'INSERT INTO questions (subject, topic, exam_type, question_text, q_hash, option_a, option_b, option_c, option_d, correct_option, explanation, difficulty, difficulty_level, language, status, is_pyq, verified_by, verified_at) ' +
     'VALUES ' + placeholders.join(',') +
     ' ON CONFLICT DO NOTHING RETURNING id';
 
