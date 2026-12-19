@@ -1,13 +1,13 @@
 {
   "name": "open-book-qizz",
-  "version": "2.0.0",
-  "description": "Professor AI Quiz Bot V9.0 Pro (Groq GPT-OSS Seeder + Interactive Test Engine)",
+  "version": "3.0.0",
+  "description": "Professor AI Quiz Bot V10.0 Ultra-Fast Pro (Max-Speed Groq Seeder + Pre-Fetched Live Engine)",
   "main": "dist/index.js",
   "engines": {
     "node": ">=20.0.0"
   },
   "scripts": {
-    "build": "tsc src/index.ts --rootDir src --outDir dist --esModuleInterop --skipLibCheck --target ES2022 --module commonjs",
+    "build": "tsc src/index.ts --rootDir src --outDir dist --esModuleInterop --skipLibCheck --noEmitOnError --target ES2022 --module commonjs",
     "start": "node dist/index.js"
   },
   "dependencies": {
@@ -19,7 +19,7 @@
   "devDependencies": {
     "@types/node": "^20.11.24",
     "@types/node-cron": "^3.0.11",
-    "@types/pg": "^8.11.2",
+    "@types/pg": "^8.11.3",
     "typescript": "^5.3.3"
   }
 }
