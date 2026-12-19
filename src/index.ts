@@ -177,13 +177,46 @@ let isShuttingDown = false;
 let isLaunching = false;
 let launchRetryDelay = 5000;
 
+const POSITIONAL_OPT_RE = /(?:उपरोक्त|उपर्युक्त|इनमें\s+से\s+कोई|कोई\s+नहीं|सभी|दोनों|\b(?:all|none)\s+of\s+the\s+above\b|\bboth\s+(?:a|b|1|2)\b|\bneither\b|\b[a-d]\s*(?:and|or|&|और|या)\s*[a-d]\b|\b[1-4]\s*(?:and|or|&|और|या)\s*[1-4]\b)/i;
+
+const shuffleQuestionOptions = (q: {
+  option_a: string;
+  option_b: string;
+  option_c: string;
+  option_d: string;
+  correct_option: string;
+}): { opts: [string, string, string, string]; correctLetter: 'A' | 'B' | 'C' | 'D'; correctIndex: number } => {
+  const letters: Array<'A' | 'B' | 'C' | 'D'> = ['A', 'B', 'C', 'D'];
+  const origIdx = Math.max(0, letters.indexOf(String(q.correct_option || 'A').trim().toUpperCase().charAt(0) as any));
+  const rawOpts: [string, string, string, string] = [
+    String(q.option_a ?? ''),
+    String(q.option_b ?? ''),
+    String(q.option_c ?? ''),
+    String(q.option_d ?? '')
+  ];
+  // Preserve option order when options refer to positions ("Both A and B", "All of the above", etc.)
+  if (rawOpts.some((opt) => POSITIONAL_OPT_RE.test(opt))) {
+    return { opts: rawOpts, correctLetter: letters[origIdx], correctIndex: origIdx };
+  }
+  const entries = rawOpts.map((text, idx) => ({ text, isCorrect: idx === origIdx }));
+  for (let i = entries.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [entries[i], entries[j]] = [entries[j], entries[i]];
+  }
+  const correctIndex = Math.max(0, entries.findIndex((e) => e.isCorrect));
+  return {
+    opts: [entries[0].text, entries[1].text, entries[2].text, entries[3].text],
+    correctLetter: letters[correctIndex],
+    correctIndex
+  };
+};
+
 // Groq-only High-Speed Model Management
 const GROQ_BASE_URL = 'https://api.groq.com/openai/v1';
 const GROQ_PRIORITY_MODELS = [
-  'openai/gpt-oss-20b',
-  'llama-3.3-70b-versatile',
   'openai/gpt-oss-120b',
-  'llama-3.1-8b-instant'
+  'llama-3.3-70b-versatile',
+  'openai/gpt-oss-20b'
 ];
 const deadModels = new Set<string>([
   'gemma2-9b-it', 'gemma-7b-it', 'llama3-70b-8192', 'llama3-8b-8192', 'mixtral-8x7b-32768'
@@ -368,22 +401,33 @@ const initDB = async (): Promise<boolean> => {
       "ALTER TABLE questions ADD COLUMN IF NOT EXISTS q_hash TEXT",
       "ALTER TABLE questions ADD COLUMN IF NOT EXISTS explanation TEXT",
       "ALTER TABLE questions ADD COLUMN IF NOT EXISTS difficulty TEXT DEFAULT 'Medium'",
+      "ALTER TABLE questions ADD COLUMN IF NOT EXISTS difficulty_level TEXT DEFAULT 'Moderate'",
+      "ALTER TABLE questions ADD COLUMN IF NOT EXISTS language TEXT DEFAULT 'Hindi'",
+      "ALTER TABLE questions ADD COLUMN IF NOT EXISTS status TEXT DEFAULT 'approved'",
+      "ALTER TABLE questions ADD COLUMN IF NOT EXISTS rand_key DOUBLE PRECISION NOT NULL DEFAULT random()",
+      "ALTER TABLE questions ADD COLUMN IF NOT EXISTS verified_by TEXT",
+      "ALTER TABLE questions ADD COLUMN IF NOT EXISTS verified_at TIMESTAMPTZ",
+      "ALTER TABLE questions ADD COLUMN IF NOT EXISTS review_note TEXT",
       "ALTER TABLE questions ADD COLUMN IF NOT EXISTS is_pyq BOOLEAN DEFAULT FALSE",
       "ALTER TABLE questions ADD COLUMN IF NOT EXISTS created_at TIMESTAMP DEFAULT NOW()",
       "CREATE UNIQUE INDEX IF NOT EXISTS idx_questions_q_hash ON questions(q_hash) WHERE q_hash IS NOT NULL",
       "CREATE INDEX IF NOT EXISTS idx_questions_sub_diff ON questions(subject, difficulty)",
       "CREATE INDEX IF NOT EXISTS idx_questions_sub_topic_id ON questions(subject, topic, id DESC)",
+      "CREATE INDEX IF NOT EXISTS idx_questions_sub_diff_pyq_rand ON questions(subject, difficulty, is_pyq, rand_key) WHERE status IN ('approved', 'verified')",
+      "CREATE INDEX IF NOT EXISTS idx_questions_sub_rand ON questions(subject, rand_key) WHERE status IN ('approved', 'verified')",
+      "CREATE INDEX IF NOT EXISTS idx_questions_global_rand ON questions(rand_key) WHERE status IN ('approved', 'verified')",
+      "CREATE INDEX IF NOT EXISTS idx_questions_status_sub ON questions(status, subject)",
+      "CREATE TABLE IF NOT EXISTS question_reports (id BIGSERIAL PRIMARY KEY, question_id INT NOT NULL REFERENCES questions(id) ON DELETE CASCADE, reporter_telegram_id BIGINT, reason TEXT, status TEXT NOT NULL DEFAULT 'open', created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())",
       "CREATE TABLE IF NOT EXISTS syllabus_progress (subject TEXT PRIMARY KEY, topic_index INT DEFAULT 0, cycles_completed INT DEFAULT 0)",
       "CREATE TABLE IF NOT EXISTS asked_history (chat_id BIGINT, question_id INT, asked_at TIMESTAMP DEFAULT NOW(), PRIMARY KEY (chat_id, question_id))",
       "ALTER TABLE asked_history ADD COLUMN IF NOT EXISTS asked_at TIMESTAMP DEFAULT NOW()",
-      "CREATE INDEX IF NOT EXISTS idx_asked_history_chat ON asked_history(chat_id)",
+      "CREATE UNIQUE INDEX IF NOT EXISTS idx_asked_history_chat_qid ON asked_history(chat_id, question_id)",
       "CREATE INDEX IF NOT EXISTS idx_asked_history_asked_at ON asked_history(asked_at)",
       "CREATE TABLE IF NOT EXISTS poll_tracking (poll_id TEXT PRIMARY KEY, chat_id BIGINT, question_id INT DEFAULT 0, correct_index INT, created_at TIMESTAMP DEFAULT NOW())",
       "ALTER TABLE poll_tracking ADD COLUMN IF NOT EXISTS question_id INT DEFAULT 0",
       "ALTER TABLE poll_tracking ADD COLUMN IF NOT EXISTS created_at TIMESTAMP DEFAULT NOW()",
       "CREATE INDEX IF NOT EXISTS idx_poll_tracking_created ON poll_tracking(created_at)",
       "CREATE TABLE IF NOT EXISTS user_mistakes (user_id BIGINT, question_id INT, wrong_at TIMESTAMP DEFAULT NOW(), PRIMARY KEY (user_id, question_id))",
-      "CREATE INDEX IF NOT EXISTS idx_user_mistakes_uid ON user_mistakes(user_id)",
       "CREATE TABLE IF NOT EXISTS test_scores (chat_id BIGINT, user_id BIGINT, username TEXT, right_count INT DEFAULT 0, wrong_count INT DEFAULT 0, net_marks NUMERIC(7,2) DEFAULT 0.00, PRIMARY KEY (chat_id, user_id))",
       "CREATE TABLE IF NOT EXISTS daily_scores (day_key TEXT, chat_id BIGINT, user_id BIGINT, username TEXT, right_count INT DEFAULT 0, wrong_count INT DEFAULT 0, net_marks NUMERIC(8,2) DEFAULT 0.00, PRIMARY KEY (day_key, chat_id, user_id))",
       "CREATE TABLE IF NOT EXISTS monthly_scores (month_key TEXT, user_id BIGINT, username TEXT, right_count INT DEFAULT 0, wrong_count INT DEFAULT 0, net_marks NUMERIC(8,2) DEFAULT 0.00, PRIMARY KEY (month_key, user_id))",
@@ -455,8 +499,21 @@ const setCfg = async (k: string, v: string) => {
 };
 
 // =========================================================
-// FAST INDEXED QUESTION FETCHER (ZERO ILIKE FULL SCANS)
+// FAST INDEXED QUESTION FETCHER (O(log N) rand_key SEEK + WRAP)
 // =========================================================
+const buildTelegramPollText = (
+  prefixShort: string,
+  metaLine: string,
+  rawQuestion: string
+): string => {
+  const qClean = String(rawQuestion || '').replace(/\s+/g, ' ').trim();
+  const fullHeader = `${prefixShort}\n${metaLine}\n`;
+  if (fullHeader.length + qClean.length <= 298) return fullHeader + qClean;
+  const compactHeader = `${prefixShort}\n`;
+  if (compactHeader.length + qClean.length <= 298) return compactHeader + qClean;
+  return (compactHeader + qClean).substring(0, 298);
+};
+
 const fetchQuestionsFast = async (
   chatId: number,
   subject: string,
@@ -467,10 +524,19 @@ const fetchQuestionsFast = async (
   const isMixed = subject.startsWith('MIXED');
   const normSub = normalizeSubject(subject);
 
-  const queryTier = async (sub: string | null, diff: string | null, excludeAsked: boolean, take: number) => {
-    const conds: string[] = [];
-    const params: any[] = [];
-    let idx = 1;
+  const runRangeSeek = async (
+    sub: string | null,
+    diff: string | null,
+    pyqFilter: boolean | null,
+    excludeAsked: boolean,
+    op: '>=' | '<',
+    pivot: number,
+    take: number,
+    excludeIds: number[]
+  ): Promise<any[]> => {
+    const conds: string[] = ["q.status IN ('approved', 'verified')", `q.rand_key ${op} $1`];
+    const params: any[] = [pivot];
+    let idx = 2;
 
     if (sub) {
       conds.push(`q.subject = $${idx++}`);
@@ -480,21 +546,57 @@ const fetchQuestionsFast = async (
       conds.push(`q.difficulty = $${idx++}`);
       params.push(diff);
     }
+    if (pyqFilter !== null) {
+      conds.push(`q.is_pyq = $${idx++}`);
+      params.push(pyqFilter);
+    }
     if (excludeAsked) {
       conds.push(`NOT EXISTS (SELECT 1 FROM asked_history ah WHERE ah.chat_id = $${idx++} AND ah.question_id = q.id)`);
       params.push(chatId);
     }
-
-    const where = conds.length ? 'WHERE ' + conds.join(' AND ') : '';
-    let order = 'ORDER BY RANDOM()';
-    if (preferPyq !== undefined) {
-      order = `ORDER BY (q.is_pyq = $${idx++}) DESC, RANDOM()`;
-      params.push(preferPyq);
+    if (excludeIds.length > 0) {
+      conds.push(`NOT (q.id = ANY($${idx++}::int[]))`);
+      params.push(excludeIds);
     }
-    params.push(take);
 
-    const res = await pool.query(`SELECT q.* FROM questions q ${where} ${order} LIMIT $${idx}`, params).catch(() => ({ rows: [] }));
+    params.push(take);
+    const sql = `SELECT q.* FROM questions q WHERE ${conds.join(' AND ')} ORDER BY q.rand_key ASC LIMIT $${idx}`;
+    const res = await pool.query(sql, params).catch(() => ({ rows: [] }));
     return res.rows;
+  };
+
+  const queryTierSlice = async (
+    sub: string | null,
+    diff: string | null,
+    pyqFilter: boolean | null,
+    excludeAsked: boolean,
+    take: number,
+    alreadySeen: number[]
+  ): Promise<any[]> => {
+    if (take <= 0) return [];
+    const pivot = Math.random();
+    const first = await runRangeSeek(sub, diff, pyqFilter, excludeAsked, '>=', pivot, take, alreadySeen);
+    if (first.length >= take) return first;
+    const seenIds = [...alreadySeen, ...first.map((q) => Number(q.id))];
+    const wrapped = await runRangeSeek(sub, diff, pyqFilter, excludeAsked, '<', pivot, take - first.length, seenIds);
+    return [...first, ...wrapped];
+  };
+
+  const queryTier = async (sub: string | null, diff: string | null, excludeAsked: boolean, take: number) => {
+    if (preferPyq !== undefined) {
+      const pyqRows = await queryTierSlice(sub, diff, preferPyq, excludeAsked, take, []);
+      if (pyqRows.length >= take) return pyqRows;
+      const more = await queryTierSlice(
+        sub,
+        diff,
+        !preferPyq,
+        excludeAsked,
+        take - pyqRows.length,
+        pyqRows.map((q) => Number(q.id))
+      );
+      return [...pyqRows, ...more];
+    }
+    return queryTierSlice(sub, diff, null, excludeAsked, take, []);
   };
 
   // Balanced & ultra-fast MIXED fetch: sample across all 13 indexed subjects in parallel
@@ -566,9 +668,20 @@ const buildGroupTestDeck = async (chatId: number, subject: string, needed: numbe
     }
   }
 
-  // Last-resort fallback if subject has very few Qs
+  // Last-resort fallback if subject has very few Qs (indexed rand_key seek)
   if (deck.length === 0) {
-    const anyRes = await pool.query('SELECT * FROM questions ORDER BY RANDOM() LIMIT $1', [needed]).catch(() => ({ rows: [] }));
+    const pivot = Math.random();
+    const anyRes = await pool.query(
+      "SELECT * FROM questions WHERE status IN ('approved', 'verified') AND rand_key >= $1 ORDER BY rand_key ASC LIMIT $2",
+      [pivot, needed]
+    ).catch(() => ({ rows: [] }));
+    if (anyRes.rows.length < needed) {
+      const wrap = await pool.query(
+        "SELECT * FROM questions WHERE status IN ('approved', 'verified') AND rand_key < $1 ORDER BY rand_key ASC LIMIT $2",
+        [pivot, needed - anyRes.rows.length]
+      ).catch(() => ({ rows: [] }));
+      return [...anyRes.rows, ...wrap.rows];
+    }
     return anyRes.rows;
   }
 
@@ -723,7 +836,7 @@ const sendPdfStarsInvoice = async (destChatId: number, subject: string) => {
   try {
     await bot.telegram.sendInvoice(destChatId, {
       title: 'A4 Printable Coaching Test Paper (' + subject + ')',
-      description: 'आपका 1 Free PDF कोटा पूरा हो चुका है। 50 Verified Questions + OMR Sheet + Answer Key डाउनलोड करें:',
+      description: 'आपका 1 Free PDF कोटा पूरा हो चुका है। 50 Practice Questions + OMR Sheet + Answer Key डाउनलोड करें:',
       payload: 'pdf_paper_' + subject,
       provider_token: '',
       currency: 'XTR',
@@ -758,7 +871,19 @@ const deliverOfflineTestPaper = async (chatId: number, subject: string, asTextOn
   txtPaper += 'Candidate Name: ___________________ Roll No: _______________\n';
   txtPaper += '============================================================\n\n';
 
-  rows.forEach((q, idx) => {
+  const paperRows = rows.map((q) => {
+    const shuffled = shuffleQuestionOptions(q);
+    return {
+      ...q,
+      option_a: shuffled.opts[0],
+      option_b: shuffled.opts[1],
+      option_c: shuffled.opts[2],
+      option_d: shuffled.opts[3],
+      correct_option: shuffled.correctLetter
+    };
+  });
+
+  paperRows.forEach((q, idx) => {
     txtPaper += 'Q.' + (idx + 1) + ') [' + (q.topic || normSub) + '] ' + q.question_text + '\n';
     txtPaper += '   (A) ' + q.option_a + '      (B) ' + q.option_b + '\n';
     txtPaper += '   (C) ' + q.option_c + '      (D) ' + q.option_d + '\n\n';
@@ -767,8 +892,8 @@ const deliverOfflineTestPaper = async (chatId: number, subject: string, asTextOn
   txtPaper += '\n============================================================\n';
   txtPaper += '              ANSWER KEY & DETAILED EXPLANATIONS            \n';
   txtPaper += '============================================================\n\n';
-  rows.forEach((q, idx) => {
-    txtPaper += 'Q.' + (idx + 1) + ': (' + q.correct_option + ') -> ' + (q.explanation || 'सत्यापित उत्तर।') + '\n';
+  paperRows.forEach((q, idx) => {
+    txtPaper += 'Q.' + (idx + 1) + ': (' + q.correct_option + ') -> ' + (q.explanation || 'व्याख्या उपलब्ध नहीं।') + '\n';
   });
 
   if (asTextOnly) {
@@ -784,7 +909,7 @@ const deliverOfflineTestPaper = async (chatId: number, subject: string, asTextOn
   let omrHtml = '';
   let ansHtml = '';
 
-  rows.forEach((q, idx) => {
+  paperRows.forEach((q, idx) => {
     const qNum = idx + 1;
     qHtml += '<div class="q-block"><div class="q-title"><b>Q.' + qNum + '.</b> ' + escHtml(q.question_text) + '</div>';
     qHtml += '<div class="opts"><span>(A) ' + escHtml(q.option_a) + '</span><span>(B) ' + escHtml(q.option_b) + '</span><span>(C) ' + escHtml(q.option_c) + '</span><span>(D) ' + escHtml(q.option_d) + '</span></div></div>';
@@ -891,7 +1016,27 @@ bot.action(/^adm_sendtxt_(\d+)_(.+)$/, async (ctx) => {
 // =========================================================
 // GROQ V10.0 MAX-SPEED ADAPTIVE BULK QUESTION SEEDER
 // =========================================================
-const SEED_BATCH_SIZE = 15;
+const SEED_BATCH_SIZE = 10;
+
+const VERIFY_JSON_SCHEMA = {
+  type: 'object',
+  properties: {
+    reviews: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          index: { type: 'integer' },
+          valid: { type: 'boolean' }
+        },
+        required: ['index', 'valid'],
+        additionalProperties: false
+      }
+    }
+  },
+  required: ['reviews'],
+  additionalProperties: false
+};
 
 const MCQ_JSON_SCHEMA = {
   type: 'object',
@@ -951,7 +1096,7 @@ const getActiveGroqModels = async (gKey: string): Promise<string[]> => {
           id &&
           !deadModels.has(id) &&
           !prioritized.includes(id) &&
-          (id.startsWith('openai/gpt-oss') || id.includes('llama-3.3') || id.includes('llama-3.1')) &&
+          (id.startsWith('openai/gpt-oss') || id.includes('llama-3.3')) &&
           !id.includes('safeguard') &&
           !id.includes('guard') &&
           !id.includes('whisper') &&
@@ -1069,20 +1214,108 @@ const normalizeCorrectOption = (rawAns: any, opts: [string, string, string, stri
   return letterOnly.length === 1 ? letterOnly : '';
 };
 
-// 10x Faster Single-Query Bulk Insert with Duplicate Guard & Auto Sequence Sync
+const verifyQuestionsWithAI = async (
+  gKey: string,
+  model: string,
+  subject: string,
+  topic: string,
+  candidates: any[]
+): Promise<{ ok: boolean; validIndices: Set<number> }> => {
+  const validIndices = new Set<number>();
+  if (candidates.length === 0) return { ok: true, validIndices };
+
+  const compact = candidates.map((q, index) => ({
+    index,
+    q: q.qText,
+    A: q.optA,
+    B: q.optB,
+    C: q.optC,
+    D: q.optD,
+    ans: q.cOpt,
+    exp: q.exp
+  }));
+
+  const sysPrompt =
+    'You are a strict Indian competitive exam fact-checker. Reject any MCQ that has: ' +
+    '(1) a factually wrong statement or date, (2) math/physics calculation or unit mismatch between explanation and marked answer, ' +
+    '(3) grammatical mismatch when filling a blank, (4) circular/nonsensical Hindi/Sanskrit morphology, ' +
+    '(5) ambiguous or multiple correct options, or (6) fabricated [Year] exam tags. ' +
+    'Return strictly JSON: {"reviews":[{"index":0,"valid":true}]}. Be conservative: when unsure, set valid=false.';
+
+  const usrPrompt = `Subject: ${subject} | Topic: ${topic}\nReview each item:\n${JSON.stringify(compact)}`;
+  const isGptOss = model.startsWith('openai/gpt-oss');
+
+  try {
+    const body: Record<string, any> = {
+      model,
+      messages: [
+        { role: 'system', content: sysPrompt },
+        { role: 'user', content: usrPrompt }
+      ],
+      temperature: 0.0,
+      max_completion_tokens: isGptOss ? 3000 : 2000,
+      response_format: isGptOss
+        ? { type: 'json_schema', json_schema: { name: 'mcq_verify', strict: true, schema: VERIFY_JSON_SCHEMA } }
+        : { type: 'json_object' }
+    };
+    if (isGptOss) body.reasoning_effort = 'medium';
+
+    const r = await fetchWithTimeout(`${GROQ_BASE_URL}/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${gKey}`
+      },
+      body: JSON.stringify(body)
+    }, 30000);
+
+    if (!r.ok) return { ok: false, validIndices };
+    const data: any = await r.json().catch(() => ({}));
+    const raw = String(data?.choices?.[0]?.message?.content || '')
+      .replace(/<think>[\s\S]*?<\/think>/gi, '')
+      .replace(/```json/gi, '')
+      .replace(/```/g, '')
+      .trim();
+    const parsed = JSON.parse(raw);
+    const reviews = Array.isArray(parsed?.reviews) ? parsed.reviews : [];
+    for (const rv of reviews) {
+      if (rv && Number.isInteger(rv.index) && rv.valid === true) {
+        validIndices.add(rv.index);
+      }
+    }
+    return { ok: true, validIndices };
+  } catch {
+    return { ok: false, validIndices };
+  }
+};
+
+// 10x Faster Single-Query Bulk Insert with Shuffling, Verification Status, Duplicate Guard & Auto Sequence Sync
 const saveQuestionsToDB = async (
   arr: any[],
   subject: string,
-  topic: string
-): Promise<{ saved: number; skippedInvalid: number; skippedDup: number; dbError: string }> => {
+  topic: string,
+  verifierCtx?: { gKey: string; model: string }
+): Promise<{ saved: number; skippedInvalid: number; skippedDup: number; skippedUnverified: number; dbError: string }> => {
   let skippedInvalid = 0;
   let skippedDup = 0;
+  let skippedUnverified = 0;
   let dbError = '';
   const batchSeenHashes = new Set<string>();
   const normSub = normalizeSubject(subject);
-  const examType = (EXAM_TARGET_MAP[normSub] || 'All Competitive Exams').substring(0, 45);
+  const examType = (EXAM_TARGET_MAP[normSub] || 'All Competitive Exams').substring(0, 120);
+  const language = normSub === 'ENGLISH' ? 'English' : 'Hindi';
 
-  const validRows: any[][] = [];
+  const candidates: Array<{
+    qText: string;
+    qHash: string;
+    optA: string;
+    optB: string;
+    optC: string;
+    optD: string;
+    cOpt: string;
+    exp: string;
+    diff: string;
+  }> = [];
 
   for (const q of arr) {
     if (!q || typeof q !== 'object') { skippedInvalid++; continue; }
@@ -1100,8 +1333,11 @@ const saveQuestionsToDB = async (
     const optB = String(rawB).replace(/\s+/g, ' ').trim().substring(0, 95);
     const optC = String(rawC).replace(/\s+/g, ' ').trim().substring(0, 95);
     const optD = String(rawD).replace(/\s+/g, ' ').trim().substring(0, 95);
+    const exp = String(q.explanation || '').replace(/\s+/g, ' ').trim().substring(0, 180);
 
-    if (qText.length < 10 || !optA || !optB || !optC || !optD) { skippedInvalid++; continue; }
+    // Reject missing/short explanations and AI-fabricated [YYYY] PYQ prefixes
+    if (qText.length < 10 || !optA || !optB || !optC || !optD || exp.length < 15) { skippedInvalid++; continue; }
+    if (/^\s*\[20\d{2}\]/.test(qText)) { skippedInvalid++; continue; }
 
     const uniqueOpts = new Set([optA.toLowerCase(), optB.toLowerCase(), optC.toLowerCase(), optD.toLowerCase()]);
     if (uniqueOpts.size < 4) { skippedInvalid++; continue; }
@@ -1113,26 +1349,78 @@ const saveQuestionsToDB = async (
     if (batchSeenHashes.has(qHash)) { skippedDup++; continue; }
     batchSeenHashes.add(qHash);
 
-    const exp = String(q.explanation || 'NCERT एवं आयोग की आधिकारिक उत्तर-कुंजी द्वारा सत्यापित।').replace(/\s+/g, ' ').trim().substring(0, 180);
     const diff = DIFF_TIERS.includes(q.difficulty) ? q.difficulty : 'Medium';
+    candidates.push({ qText, qHash, optA, optB, optC, optD, cOpt, exp, diff });
+  }
 
-    validRows.push([normSub, topic, examType, qText, qHash, optA, optB, optC, optD, cOpt, exp, diff, Boolean(q.is_pyq)]);
+  if (candidates.length === 0) {
+    return { saved: 0, skippedInvalid, skippedDup, skippedUnverified, dbError };
+  }
+
+  // Second-pass AI fact-check: only auto-approve items that explicitly pass verification
+  let approvedFlags: boolean[] = candidates.map(() => false);
+  let verifierRan = false;
+  if (verifierCtx) {
+    const check = await verifyQuestionsWithAI(verifierCtx.gKey, verifierCtx.model, normSub, topic, candidates);
+    if (check.ok) {
+      verifierRan = true;
+      approvedFlags = candidates.map((_, idx) => check.validIndices.has(idx));
+    }
+  }
+
+  const validRows: any[][] = [];
+  for (let i = 0; i < candidates.length; i++) {
+    const item = candidates[i];
+    if (verifierRan && !approvedFlags[i]) {
+      skippedUnverified++;
+      continue;
+    }
+
+    // Shuffle options before saving so A/B/C/D answer distribution stays balanced (~25% each)
+    const shuffled = shuffleQuestionOptions({
+      option_a: item.optA,
+      option_b: item.optB,
+      option_c: item.optC,
+      option_d: item.optD,
+      correct_option: item.cOpt
+    });
+
+    const rowStatus = verifierRan ? 'approved' : 'pending_review';
+    // Never mark AI-generated questions as real PYQs without authoritative source import
+    validRows.push([
+      normSub,
+      topic,
+      examType,
+      item.qText,
+      item.qHash,
+      shuffled.opts[0],
+      shuffled.opts[1],
+      shuffled.opts[2],
+      shuffled.opts[3],
+      shuffled.correctLetter,
+      item.exp,
+      item.diff,
+      item.diff,
+      language,
+      rowStatus,
+      false
+    ]);
   }
 
   if (validRows.length === 0) {
-    return { saved: 0, skippedInvalid, skippedDup, dbError };
+    return { saved: 0, skippedInvalid, skippedDup, skippedUnverified, dbError };
   }
 
   const placeholders: string[] = [];
   const flatParams: any[] = [];
   let p = 1;
   for (const r of validRows) {
-    placeholders.push(`($${p++},$${p++},$${p++},$${p++},$${p++},$${p++},$${p++},$${p++},$${p++},$${p++},$${p++},$${p++},$${p++})`);
+    placeholders.push(`($${p++},$${p++},$${p++},$${p++},$${p++},$${p++},$${p++},$${p++},$${p++},$${p++},$${p++},$${p++},$${p++},$${p++},$${p++},$${p++})`);
     flatParams.push(...r);
   }
 
   const bulkSql =
-    'INSERT INTO questions (subject, topic, exam_type, question_text, q_hash, option_a, option_b, option_c, option_d, correct_option, explanation, difficulty, is_pyq) ' +
+    'INSERT INTO questions (subject, topic, exam_type, question_text, q_hash, option_a, option_b, option_c, option_d, correct_option, explanation, difficulty, difficulty_level, language, status, is_pyq) ' +
     'VALUES ' + placeholders.join(',') +
     ' ON CONFLICT DO NOTHING RETURNING id';
 
@@ -1163,7 +1451,7 @@ const saveQuestionsToDB = async (
     todaySeededCount += saved;
   }
 
-  return { saved, skippedInvalid, skippedDup, dbError };
+  return { saved, skippedInvalid, skippedDup, skippedUnverified, dbError };
 };
 
 const callGroqChatCompletion = async (
@@ -1180,7 +1468,7 @@ const callGroqChatCompletion = async (
       { role: 'system', content: systemPrompt },
       { role: 'user', content: userPrompt }
     ],
-    temperature: 0.72,
+    temperature: 0.35,
     max_completion_tokens: isGptOss ? 6800 : 5200
   };
 
@@ -1198,7 +1486,7 @@ const callGroqChatCompletion = async (
   }
 
   if (isGptOss) {
-    body.reasoning_effort = 'low';
+    body.reasoning_effort = 'medium';
   }
 
   const r = await fetchWithTimeout(`${GROQ_BASE_URL}/chat/completions`, {
@@ -1260,12 +1548,15 @@ const generateQuestionsBatch = async (
       `Respond strictly with a valid JSON object having a single key "questions" containing an array of ${SEED_BATCH_SIZE} unique MCQ objects.`;
 
     const userPrompt = [
-      `Generate ${SEED_BATCH_SIZE} fresh, unique, NCERT-verified MCQs for ${examTarget}.`,
+      `Generate ${SEED_BATCH_SIZE} fresh, unique, factually accurate MCQs for ${examTarget}.`,
       `Subject: ${subject} | Topic: ${topic}`,
       langInstruction,
       usedAnswers ? `Avoid repeating answers already used: [${usedAnswers}].` : '',
-      'Mix difficulties: 3 Easy, 4 Medium, 3 Hard, 3 Ultra Hard, 2 Max Hard. Mark 4-5 as real PYQs (is_pyq: true) with [Exam Year] tag.',
-      'Limits: question_text <= 200 chars, each option <= 80 chars, explanation <= 160 chars, all 4 options distinct.',
+      'Mix difficulties accurately: 2 Easy, 3 Medium, 2 Hard, 2 Ultra Hard, 1 Max Hard.',
+      'Set is_pyq to false for all generated items. Do NOT invent [Year] or exam-name tags.',
+      'Double-check every calculation, unit, constitutional article, date, and Hindi/English grammar blank before returning.',
+      'Vary correct_option evenly across A, B, C, and D.',
+      'Limits: question_text <= 200 chars, each option <= 80 chars, explanation <= 160 chars (must clearly match correct_option), all 4 options distinct.',
       'JSON format: {"questions":[{"question_text":"...","option_a":"...","option_b":"...","option_c":"...","option_d":"...","correct_option":"A","explanation":"...","difficulty":"Medium","is_pyq":false}]}'
     ].filter(Boolean).join('\n');
 
@@ -1344,17 +1635,21 @@ const generateQuestionsBatch = async (
             continue;
           }
 
-          const stats = await saveQuestionsToDB(arr, subject, topic);
+          const verifierModel =
+            groqModels.find((m) => m !== mName && (m.includes('120b') || m.includes('70b'))) ||
+            groqModels.find((m) => m.includes('120b') || m.includes('70b')) ||
+            mName;
+          const stats = await saveQuestionsToDB(arr, subject, topic, { gKey, model: verifierModel });
           if (stats.saved > 0) {
             modelRotationCursor++;
             lastSeedReport = `✅ Groq (${shortModel}) +${stats.saved} Qs [${subject}] (Today: +${todaySeededCount})`;
-            console.log(`[SEEDER] ${lastSeedReport} | dup=${stats.skippedDup} inv=${stats.skippedInvalid}`);
+            console.log(`[SEEDER] ${lastSeedReport} | dup=${stats.skippedDup} inv=${stats.skippedInvalid} rej=${stats.skippedUnverified}`);
             return { ok: true, count: stats.saved, sub: subject, topic, provider: `Groq (${shortModel})` };
           }
 
           lastErrorDetail = stats.dbError
             ? `DB Err: ${escMd(stats.dbError)}`
-            : `${shortModel}: 0 new (dup=${stats.skippedDup}, inv=${stats.skippedInvalid})`;
+            : `${shortModel}: 0 new (dup=${stats.skippedDup}, inv=${stats.skippedInvalid}, rej=${stats.skippedUnverified})`;
         } catch (err: any) {
           lastErrorDetail = `${shortModel}: ${escMd(String(err?.message || 'Timeout')).substring(0, 50)}`;
           console.error(`[SEEDER CATCH] ${lastErrorDetail}`);
@@ -1639,16 +1934,23 @@ const startHourlySubjectTest = async (chatId: number, subject: string, resumeFro
       const targetDiff = DIFF_TIERS[tierIndex];
 
       const pollDuration = getPollTimer(q.subject || normSub, q.difficulty || targetDiff);
-      const pyqTag = q.is_pyq ? '⭐PYQ ' : '';
-      const shortTopic = (q.topic || normSub).substring(0, 24);
-      const shortExam = (EXAM_TARGET_MAP[q.subject || normSub] || 'PSC/SSC').split('|').slice(0, 2).join('/');
-      const qHeader = 'Q.' + currentQ + '/50 | ' + (q.difficulty || targetDiff) + ' (' + pollDuration + 's) | 🎯' + shortExam.trim() + '\n📌 ' + shortTopic + ' ' + pyqTag + '\n';
-      const questionText = (qHeader + q.question_text).substring(0, 298);
-      const opts = [q.option_a.substring(0, 95), q.option_b.substring(0, 95), q.option_c.substring(0, 95), q.option_d.substring(0, 95)];
-      const cIdx = ['A', 'B', 'C', 'D'].indexOf((q.correct_option || 'A').toUpperCase().charAt(0));
-      const finalIdx = cIdx !== -1 ? cIdx : 0;
+      const pyqTag = q.is_pyq ? '⭐PYQ' : '';
+      const shortTopic = (q.topic || normSub).substring(0, 22);
+      const shortExam = (EXAM_TARGET_MAP[q.subject || normSub] || 'PSC/SSC').split('|').slice(0, 2).join('/').trim();
+      const prefixShort = `Q.${currentQ}/50 #${q.id} (${pollDuration}s) ${pyqTag}`.trim();
+      const metaLine = `${q.difficulty || targetDiff} | ${shortTopic} | ${shortExam}`;
+      const questionText = buildTelegramPollText(prefixShort, metaLine, q.question_text);
+      const shuffled = shuffleQuestionOptions({
+        option_a: q.option_a.substring(0, 95),
+        option_b: q.option_b.substring(0, 95),
+        option_c: q.option_c.substring(0, 95),
+        option_d: q.option_d.substring(0, 95),
+        correct_option: q.correct_option
+      });
+      const opts = shuffled.opts;
+      const finalIdx = shuffled.correctIndex;
 
-      const sentPoll = await sendQuizSafe(chatId, questionText, opts, finalIdx, '💡 ' + (q.explanation || 'सत्यापित उत्तर।').substring(0, 185), pollDuration);
+      const sentPoll = await sendQuizSafe(chatId, questionText, opts, finalIdx, '💡 ' + (q.explanation || 'व्याख्या उपलब्ध नहीं।').substring(0, 185), pollDuration);
 
       // Async DB bookkeeping (non-blocking for quiz flow)
       pool.query('INSERT INTO asked_history(chat_id, question_id, asked_at) VALUES($1,$2,NOW()) ON CONFLICT DO NOTHING', [chatId, q.id]).catch(() => {});
@@ -1721,18 +2023,24 @@ const sendNextSoloQuestion = async (uid: number) => {
   const qNum = session.index + 1;
   const total = session.questions.length;
   const pollDuration = getPollTimer(q.subject || session.subject, q.difficulty || 'Medium');
-  const opts = [q.option_a.substring(0, 95), q.option_b.substring(0, 95), q.option_c.substring(0, 95), q.option_d.substring(0, 95)];
-  const cIdx = ['A', 'B', 'C', 'D'].indexOf((q.correct_option || 'A').toUpperCase().charAt(0));
-  const finalIdx = cIdx !== -1 ? cIdx : 0;
+  const shuffled = shuffleQuestionOptions({
+    option_a: q.option_a.substring(0, 95),
+    option_b: q.option_b.substring(0, 95),
+    option_c: q.option_c.substring(0, 95),
+    option_d: q.option_d.substring(0, 95),
+    correct_option: q.correct_option
+  });
+  const opts = shuffled.opts;
+  const finalIdx = shuffled.correctIndex;
 
-  const badge = session.mode === 'MISTAKES' ? '📓 [Mistake Review]' : `⚡ Q.${qNum}/${total} | ${q.difficulty || 'Medium'}`;
-  const header = `${badge} (${pollDuration}s)\n📌 ${(q.topic || q.subject || session.subject).substring(0, 28)}\n`;
+  const badge = session.mode === 'MISTAKES' ? `📓 Mistake #${q.id}` : `⚡ Q.${qNum}/${total} #${q.id} (${pollDuration}s)`;
+  const metaLine = `${q.difficulty || 'Medium'} | ${(q.topic || q.subject || session.subject).substring(0, 24)}`;
   const sent = await sendQuizSafe(
     session.chatId,
-    (header + q.question_text).substring(0, 298),
+    buildTelegramPollText(badge, metaLine, q.question_text),
     opts,
     finalIdx,
-    '💡 ' + (q.explanation || 'सत्यापित उत्तर।').substring(0, 185),
+    '💡 ' + (q.explanation || 'व्याख्या उपलब्ध नहीं।').substring(0, 185),
     pollDuration
   );
 
@@ -1860,6 +2168,39 @@ bot.command('stopquiz', async (ctx) => {
     return ctx.reply('⚠️ केवल ग्रुप एडमिन या मास्टर एडमिन ही लाइव टेस्ट रोक सकते हैं।');
   }
   await stopTestInGroup(ctx.chat.id, true);
+});
+
+// Report a wrong/ambiguous question: /reportq <id> [reason]
+// Auto-quarantines to status='needs_review' on Master report or 2+ distinct user reports (zero deletion).
+bot.command('reportq', async (ctx) => {
+  const parts = String(ctx.message.text || '').trim().split(/\s+/);
+  const qid = Number(parts[1]);
+  const reason = parts.slice(2).join(' ').trim().substring(0, 180) || 'user_flagged';
+  if (!Number.isInteger(qid) || qid <= 0) {
+    return ctx.reply('उपयोग: /reportq <Question_ID> [गलती का कारण]\nउदाहरण: /reportq 57063 गलत उत्तर दिया है');
+  }
+  const exists = await pool.query('SELECT id FROM questions WHERE id=$1', [qid]).catch(() => ({ rows: [] }));
+  if (exists.rows.length === 0) return ctx.reply('❌ यह Question ID नहीं मिला।');
+
+  await pool.query(
+    'INSERT INTO question_reports(question_id, reporter_telegram_id, reason) VALUES($1,$2,$3)',
+    [qid, ctx.from.id, reason]
+  ).catch(() => {});
+
+  const cntRes = await pool.query(
+    "SELECT COUNT(DISTINCT reporter_telegram_id)::int AS c FROM question_reports WHERE question_id=$1 AND status='open'",
+    [qid]
+  ).catch(() => ({ rows: [{ c: 1 }] }));
+  const reportCount = Number(cntRes.rows[0]?.c || 1);
+
+  if (isMaster(ctx.from.id) || reportCount >= 2) {
+    await pool.query(
+      "UPDATE questions SET status='needs_review', review_note=$2 WHERE id=$1 AND status IN ('approved','verified')",
+      [qid, `auto-quarantine (${reportCount} reports): ${reason}`.substring(0, 180)]
+    ).catch(() => {});
+    return ctx.reply(`✅ प्रश्न #${qid} को review queue में भेज दिया गया है — अब यह क्विज़ में नहीं आएगा।`);
+  }
+  return ctx.reply(`🙏 धन्यवाद! प्रश्न #${qid} की रिपोर्ट दर्ज हो गई है (${reportCount}/2 पर auto-review)।`);
 });
 
 // =========================================================
@@ -2193,11 +2534,17 @@ bot.action(/^buy_pdf_(.+)$/, async (ctx) => {
     return deliverOfflineTestPaper(destChat, sub, false, false);
   }
 
-  const uRes = await pool.query('SELECT free_pdf_used FROM users WHERE telegram_id=$1', [uid]).catch(() => ({ rows: [] }));
-  const alreadyUsed = Boolean(uRes.rows[0]?.free_pdf_used);
+  // Ensure user row exists (e.g., if tapped from a group before /start), then atomically claim 1st free PDF
+  await pool.query(
+    'INSERT INTO users(telegram_id, username, first_name) VALUES($1,$2,$3) ON CONFLICT(telegram_id) DO NOTHING',
+    [uid, ctx.from.username || 'student', ctx.from.first_name || 'Student']
+  ).catch(() => {});
+  const claimRes = await pool.query(
+    'UPDATE users SET free_pdf_used = TRUE WHERE telegram_id = $1 AND COALESCE(free_pdf_used, FALSE) = FALSE RETURNING telegram_id',
+    [uid]
+  ).catch(() => ({ rows: [] }));
 
-  if (!alreadyUsed) {
-    await pool.query('UPDATE users SET free_pdf_used = TRUE WHERE telegram_id=$1', [uid]).catch(() => {});
+  if (claimRes.rows.length > 0) {
     await ctx.answerCbQuery('🎁 Unlocking Your 1st FREE A4 Model Paper!');
     return deliverOfflineTestPaper(destChat, sub, false, true);
   }
@@ -2462,10 +2809,33 @@ const renderGroupPanel = async (ctx: any, chatId: number) => {
   return safeEdit(ctx, txt, Markup.inlineKeyboard(kb));
 };
 
-bot.action(/^gpanel_(-?\d+)$/, (ctx) => renderGroupPanel(ctx, Number(ctx.match[1])));
-bot.action(/^gtog_(-?\d+)$/, async (ctx) => { const cid = Number(ctx.match[1]); await pool.query('UPDATE channels SET is_active = NOT is_active WHERE chat_id=$1', [cid]); return renderGroupPanel(ctx, cid); });
+const canManageChannel = async (ctx: any, chatId: number, uid: number): Promise<boolean> => {
+  if (isMaster(uid)) return true;
+  const r = await pool.query('SELECT owner_id FROM channels WHERE chat_id=$1', [chatId]).catch(() => ({ rows: [] }));
+  if (r.rows[0]?.owner_id && Number(r.rows[0].owner_id) === uid) return true;
+  return isGroupAdminOrMaster(ctx, chatId, uid);
+};
+
+bot.action(/^gpanel_(-?\d+)$/, async (ctx) => {
+  const cid = Number(ctx.match[1]);
+  if (!(await canManageChannel(ctx, cid, ctx.from.id))) {
+    return ctx.answerCbQuery('⚠️ केवल ग्रुप मालिक या एडमिन ही यह पैनल देख सकते हैं।', { show_alert: true });
+  }
+  return renderGroupPanel(ctx, cid);
+});
+bot.action(/^gtog_(-?\d+)$/, async (ctx) => {
+  const cid = Number(ctx.match[1]);
+  if (!(await canManageChannel(ctx, cid, ctx.from.id))) {
+    return ctx.answerCbQuery('⚠️ अनुमति नहीं है।', { show_alert: true });
+  }
+  await pool.query('UPDATE channels SET is_active = NOT is_active WHERE chat_id=$1', [cid]);
+  return renderGroupPanel(ctx, cid);
+});
 bot.action(/^gcap_(-?\d+)$/, async (ctx) => {
   const cid = Number(ctx.match[1]);
+  if (!(await canManageChannel(ctx, cid, ctx.from.id))) {
+    return ctx.answerCbQuery('⚠️ अनुमति नहीं है।', { show_alert: true });
+  }
   userStates.set(ctx.from.id, { action: 'SET_GRP_CAP', targetId: cid, ts: Date.now() });
   await ctx.answerCbQuery();
   return safeSend(ctx.chat?.id || ctx.from.id, '✍️ *कस्टम लाइन लिखें (/cancel रद्द करने के लिए):*');
@@ -2535,7 +2905,7 @@ const renderAdmin = async (ctx: any) => {
     '• 🔐 *2-Channel Force Sub:* *' + (fsubOn === 'true' ? 'ON 🟢' : 'OFF 🔴') + '*';
 
   const kb: any[][] = [
-    [Markup.button.callback('🔑 Add Groq Keys', 'adm_set_keys'), Markup.button.callback('⚡ Seed +15 Qs', 'adm_gen10'), Markup.button.callback('🚀 Turbo +45 Qs', 'adm_gen30')],
+    [Markup.button.callback('🔑 Add Groq Keys', 'adm_set_keys'), Markup.button.callback(`⚡ Seed +${SEED_BATCH_SIZE} Qs`, 'adm_gen10'), Markup.button.callback(`🚀 Turbo +${SEED_BATCH_SIZE * 3} Qs`, 'adm_gen30')],
     [Markup.button.callback('📊 Subject Bank Stats', 'adm_sub_stats'), Markup.button.callback('🔄 Sync DB & Reset Cooldown', 'adm_chk_db')],
     [Markup.button.callback(minCheckOn ? '🔴 3-User Lobby: OFF' : '🟢 3-User Lobby: ON', 'adm_tog_min'), Markup.button.callback('➕ Link Group/Channel', 'adm_add_grp')],
     [Markup.button.callback('📌 Pin Custom Message in Groups', 'adm_bcpin'), Markup.button.callback('📢 Normal Broadcast', 'adm_bc')],
@@ -2659,8 +3029,8 @@ bot.action('adm_gen10', async (ctx) => {
 bot.action('adm_gen30', async (ctx) => {
   if (!isMaster(ctx.from.id)) return;
   const chatId = ctx.chat?.id || ctx.from.id;
-  await ctx.answerCbQuery('Turbo Parallel Seeding +45 Unique Questions...');
-  await safeSend(chatId, '🚀 *Groq Parallel Turbo Seeder चालू:* 3 अलग-अलग मॉडल्स/विषयों से एक साथ +45 यूनिक सवाल जोड़े जा रहे हैं...');
+  await ctx.answerCbQuery(`Turbo Parallel Seeding +${SEED_BATCH_SIZE * 3} Unique Questions...`);
+  await safeSend(chatId, `🚀 *Groq Parallel Turbo Seeder चालू:* 3 अलग-अलग मॉडल्स/विषयों से एक साथ +${SEED_BATCH_SIZE * 3} यूनिक सवाल जोड़े जा रहे हैं...`);
   (async () => {
     const results = await Promise.allSettled([
       generateQuestionsBatch(undefined, true, 0),
@@ -2753,21 +3123,26 @@ bot.on('message', async (ctx) => {
     userStates.delete(ctx.from.id);
     const upiDetails = ctx.message.text.trim();
     const uid = ctx.from.id;
-    const r = await pool.query('SELECT wallet_balance, referral_count, first_name FROM users WHERE telegram_id=$1', [uid]);
-    const u = r.rows[0];
-    const bal = Number(u?.wallet_balance || 0);
-    if (bal < 99) return safeSend(ctx.chat.id, '❌ बैलेंस ₹99 से कम है।');
-
     const clearDate = getISTDate().toLocaleDateString('hi-IN');
-    await Promise.all([
-      pool.query('UPDATE users SET wallet_balance = 0, referral_count = 0, last_cleared_at = $1 WHERE telegram_id = $2', [clearDate, uid]),
-      pool.query('UPDATE users SET referred_by = NULL WHERE referred_by = $1', [uid]).catch(() => {})
-    ]);
+
+    // Atomic debit prevents double-withdrawal race conditions
+    const debitRes = await pool.query(
+      'WITH prev AS (SELECT telegram_id, wallet_balance, first_name FROM users WHERE telegram_id = $1 AND COALESCE(wallet_balance, 0) >= 99 FOR UPDATE) ' +
+      'UPDATE users u SET wallet_balance = 0, referral_count = 0, last_cleared_at = $2 FROM prev ' +
+      'WHERE u.telegram_id = prev.telegram_id RETURNING prev.wallet_balance AS old_bal, prev.first_name',
+      [uid, clearDate]
+    ).catch(() => ({ rows: [] }));
+
+    if (debitRes.rows.length === 0) return safeSend(ctx.chat.id, '❌ बैलेंस ₹99 से कम है या रिक्वेस्ट पहले ही दर्ज हो चुकी है।');
+    const bal = Number(debitRes.rows[0].old_bal || 0);
+    const uName = debitRes.rows[0].first_name || 'User';
+
+    await pool.query('UPDATE users SET referred_by = NULL WHERE referred_by = $1', [uid]).catch(() => {});
 
     if (ADMIN_ID) {
       await safeSend(
         ADMIN_ID,
-        '💸 *WITHDRAWAL REQUEST (₹' + bal + ')*\n👤 ' + escMd(u.first_name || 'User') + ' (' + uid + ')\n🏦 UPI: *' + escMd(upiDetails) + '*',
+        '💸 *WITHDRAWAL REQUEST (₹' + bal + ')*\n👤 ' + escMd(uName) + ' (' + uid + ')\n🏦 UPI: *' + escMd(upiDetails) + '*',
         Markup.inlineKeyboard([[Markup.button.callback('✅ Confirm Paid', 'pay_ok_' + uid)]])
       );
     }
@@ -2776,6 +3151,9 @@ bot.on('message', async (ctx) => {
 
   if (st.action === 'SET_GRP_CAP' && st.targetId && 'text' in ctx.message) {
     userStates.delete(ctx.from.id);
+    if (!(await canManageChannel(ctx, st.targetId, ctx.from.id))) {
+      return safeSend(ctx.chat.id, '⚠️ इस ग्रुप का कैप्शन बदलने की अनुमति नहीं है।');
+    }
     await pool.query('UPDATE channels SET custom_caption=$1 WHERE chat_id=$2', [ctx.message.text.trim().substring(0, 120), st.targetId]);
     await safeSend(ctx.chat.id, '✅ कस्टम कैप्शन सेव हो गया!');
     return renderGroupPanel(ctx, st.targetId);
