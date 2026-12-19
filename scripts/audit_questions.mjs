@@ -37,7 +37,11 @@ const LIMIT = Math.max(1, Number(args.limit || 50));
 const BATCH = Math.min(15, Math.max(1, Number(args.batch || 10)));
 const SUBJECT = args.subject ? String(args.subject).trim().toUpperCase() : '';
 const DELAY_MS = Math.max(250, Number(args.delay || 1500));
-const MODEL = (process.env.AUDIT_MODEL || 'openai/gpt-oss-120b').trim();
+const PRIMARY_MODEL = (args.model || process.env.AUDIT_MODEL || 'openai/gpt-oss-120b').trim();
+const MODEL_CANDIDATES = Array.from(
+  new Set([PRIMARY_MODEL, 'llama-3.3-70b-versatile', 'openai/gpt-oss-20b'])
+);
+const exhaustedModels = new Set();
 
 if (!DATABASE_URL) {
   console.error('Missing DATABASE_URL env var.');
@@ -92,54 +96,71 @@ async function reviewBatch(rows) {
     is_pyq: Boolean(r.is_pyq)
   }));
 
-  const isGptOss = MODEL.startsWith('openai/gpt-oss');
-  const body = {
-    model: MODEL,
-    messages: [
-      {
-        role: 'system',
-        content:
-          'You are a strict Indian competitive exam fact-checker (UPSC/UPPSC/SSC/Railway/Hindi/English/STEM). ' +
-          'Mark valid=false for ANY item with: (1) wrong fact/date/article/act name, ' +
-          '(2) calculation or unit mismatch between question, explanation, and ans, ' +
-          '(3) grammar/blank mismatch, (4) nonsensical Hindi/Sanskrit sandhi/prefix/suffix, ' +
-          '(5) ambiguous or multiple right answers, or (6) suspicious/fabricated [Year] Exam PYQ tag. ' +
-          'When unsure, set valid=false and give a concise reason (<= 100 chars). ' +
-          'Return JSON: {"reviews":[{"id":123,"valid":true,"reason":"ok"}]}.'
+  let lastErr = null;
+  for (const model of MODEL_CANDIDATES) {
+    if (exhaustedModels.has(model)) continue;
+    const isGptOss = model.startsWith('openai/gpt-oss');
+    const body = {
+      model,
+      messages: [
+        {
+          role: 'system',
+          content:
+            'You are a strict Indian competitive exam fact-checker (UPSC/UPPSC/SSC/Railway/Hindi/English/STEM). ' +
+            'Mark valid=false for ANY item with: (1) wrong fact/date/article/act name, ' +
+            '(2) calculation or unit mismatch between question, explanation, and ans, ' +
+            '(3) grammar/blank mismatch, (4) nonsensical Hindi/Sanskrit sandhi/prefix/suffix, ' +
+            '(5) ambiguous or multiple right answers, or (6) suspicious/fabricated [Year] Exam PYQ tag. ' +
+            'When unsure, set valid=false and give a concise reason (<= 100 chars). ' +
+            'Return JSON: {"reviews":[{"id":123,"valid":true,"reason":"ok"}]}.'
+        },
+        { role: 'user', content: JSON.stringify(payload) }
+      ],
+      temperature: 0.0,
+      max_completion_tokens: isGptOss ? 3500 : 2500,
+      response_format: isGptOss
+        ? { type: 'json_schema', json_schema: { name: 'audit_batch', strict: true, schema: AUDIT_SCHEMA } }
+        : { type: 'json_object' }
+    };
+    if (isGptOss) body.reasoning_effort = 'medium';
+
+    const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${GROQ_API_KEY}`
       },
-      { role: 'user', content: JSON.stringify(payload) }
-    ],
-    temperature: 0.0,
-    max_completion_tokens: isGptOss ? 3500 : 2500,
-    response_format: isGptOss
-      ? { type: 'json_schema', json_schema: { name: 'audit_batch', strict: true, schema: AUDIT_SCHEMA } }
-      : { type: 'json_object' }
-  };
-  if (isGptOss) body.reasoning_effort = 'medium';
+      body: JSON.stringify(body)
+    });
 
-  const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${GROQ_API_KEY}`
-    },
-    body: JSON.stringify(body)
-  });
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      lastErr = new Error(`Groq ${model} HTTP ${res.status}: ${errText.slice(0, 200)}`);
+      if (res.status === 429 && /tokens per day|TPD/i.test(errText)) {
+        exhaustedModels.add(model);
+        console.warn(`Daily quota exhausted for ${model}; trying fallback model...`);
+        continue;
+      }
+      if (res.status === 429 || res.status === 404 || res.status === 400) {
+        continue;
+      }
+      throw lastErr;
+    }
 
-  if (!res.ok) {
-    const errText = await res.text().catch(() => '');
-    throw new Error(`Groq HTTP ${res.status}: ${errText.slice(0, 200)}`);
+    const data = await res.json();
+    const raw = String(data?.choices?.[0]?.message?.content || '')
+      .replace(/<think>[\s\S]*?<\/think>/gi, '')
+      .replace(/```json/gi, '')
+      .replace(/```/g, '')
+      .trim();
+
+    const parsed = JSON.parse(raw);
+    return {
+      model,
+      reviews: Array.isArray(parsed?.reviews) ? parsed.reviews : []
+    };
   }
-
-  const data = await res.json();
-  const raw = String(data?.choices?.[0]?.message?.content || '')
-    .replace(/<think>[\s\S]*?<\/think>/gi, '')
-    .replace(/```json/gi, '')
-    .replace(/```/g, '')
-    .trim();
-
-  const parsed = JSON.parse(raw);
-  return Array.isArray(parsed?.reviews) ? parsed.reviews : [];
+  throw lastErr || new Error('All audit models exhausted');
 }
 
 async function main() {
@@ -160,14 +181,14 @@ async function main() {
     params
   );
 
-  console.log(`Loaded ${rows.length} row(s) | model=${MODEL} | dryRun=${DRY_RUN} | subject=${SUBJECT || 'ALL'}`);
+  console.log(`Loaded ${rows.length} row(s) | models=${MODEL_CANDIDATES.join(',')} | dryRun=${DRY_RUN} | subject=${SUBJECT || 'ALL'}`);
   let verified = 0;
   let flagged = 0;
 
   for (let i = 0; i < rows.length; i += BATCH) {
     const slice = rows.slice(i, i + BATCH);
     try {
-      const reviews = await reviewBatch(slice);
+      const { model: usedModel, reviews } = await reviewBatch(slice);
       const byId = new Map(reviews.map((rv) => [Number(rv.id), rv]));
 
       for (const row of slice) {
@@ -180,24 +201,24 @@ async function main() {
         else flagged++;
 
         if (DRY_RUN) {
-          console.log(`[DRY] id=${row.id} ${row.subject} -> ${ok ? 'VERIFIED' : 'NEEDS_REVIEW'} (${reason})`);
+          console.log(`[DRY] id=${row.id} ${row.subject} [${usedModel}] -> ${ok ? 'VERIFIED' : 'NEEDS_REVIEW'} (${reason})`);
         } else if (ok) {
           await pool.query(
             `UPDATE public.questions
              SET status = 'verified', verified_by = $2, verified_at = NOW(), review_note = NULL
              WHERE id = $1`,
-            [row.id, `groq-audit:${MODEL}`]
+            [row.id, `groq-audit:${usedModel}`]
           );
         } else {
           await pool.query(
             `UPDATE public.questions
              SET status = 'needs_review', verified_by = $2, verified_at = NOW(), review_note = $3
              WHERE id = $1`,
-            [row.id, `groq-audit:${MODEL}`, reason]
+            [row.id, `groq-audit:${usedModel}`, reason]
           );
         }
       }
-      console.log(`Progress ${Math.min(i + BATCH, rows.length)}/${rows.length} | verified=${verified} flagged=${flagged}`);
+      console.log(`Progress ${Math.min(i + BATCH, rows.length)}/${rows.length} [${usedModel}] | verified=${verified} flagged=${flagged}`);
     } catch (err) {
       console.error(`Batch ${i}-${i + slice.length} failed: ${err.message}`);
     }
