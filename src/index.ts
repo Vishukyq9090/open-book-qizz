@@ -8,34 +8,58 @@ import cron from 'node-cron';
 dotenv.config();
 
 const PORT = Number(process.env.PORT) || 3000;
+const BOOT_TIME = Date.now();
 const server = http.createServer((_, res) => {
-  res.writeHead(200, { 'Content-Type': 'text/plain' });
-  res.end('Professor AI Quiz Bot V9.2 Pro (Groq GPT-OSS Seeder + DB Schema Auto-Fix) Running 24/7!');
+  res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+  res.end(
+    JSON.stringify({
+      status: 'ok',
+      version: 'V10.0 Ultra-Fast Pro',
+      uptimeSec: Math.floor((Date.now() - BOOT_TIME) / 1000),
+      db: dbStatusText,
+      activeGroupTests: activeTests.size,
+      activeSoloSessions: soloSessions.size,
+      todaySeeded: todaySeededCount
+    })
+  );
 }).listen(PORT);
 
-process.on('uncaughtException', (e) => console.error('Uncaught Exception:', e));
-process.on('unhandledRejection', (e) => console.error('Unhandled Rejection:', e));
+process.on('uncaughtException', (e) => console.error('[Uncaught Exception]', e));
+process.on('unhandledRejection', (e) => console.error('[Unhandled Rejection]', e));
 
 const cleanEnv = (v?: string) => (v || '').replace(/^['"\s]+|['"\s]+$/g, '').trim();
 
-const bot = new Telegraf(cleanEnv(process.env.BOT_TOKEN));
-const ADMIN_ID = cleanEnv(process.env.ADMIN_ID) || '7412791600';
-const MASTER_IDS = new Set(['7412791600', ADMIN_ID].filter(Boolean));
+const BOT_TOKEN = cleanEnv(process.env.BOT_TOKEN);
+if (!BOT_TOKEN) {
+  console.error('❌ BOT_TOKEN missing in environment!');
+}
+
+const bot = new Telegraf(BOT_TOKEN);
+const RAW_ADMIN_IDS = cleanEnv(process.env.ADMIN_ID) || '7412791600';
+const MASTER_IDS = new Set(
+  RAW_ADMIN_IDS.split(/[\s,|;]+/)
+    .map((x) => x.trim())
+    .filter(Boolean)
+);
+const ADMIN_ID = Array.from(MASTER_IDS)[0] || '7412791600';
 const isMaster = (uid?: number | string) => Boolean(uid) && MASTER_IDS.has(String(uid).trim());
 
 // =========================================================
-// POSTGRESQL POOL WITH AUTO-RECONNECT & KEEP-ALIVE
+// POSTGRESQL POOL (SUPABASE FREE-TIER SAFE + FAST KEEP-ALIVE)
 // =========================================================
 const DATABASE_URL = cleanEnv(process.env.DATABASE_URL);
 const pool = new Pool({
   connectionString: DATABASE_URL,
   ssl: { rejectUnauthorized: false },
-  max: 15,
-  connectionTimeoutMillis: 20000,
-  idleTimeoutMillis: 30000
+  max: 8,
+  connectionTimeoutMillis: 15000,
+  idleTimeoutMillis: 25000,
+  keepAlive: true,
+  keepAliveInitialDelayMillis: 10000,
+  statement_timeout: 15000
 });
 
-pool.on('error', (err) => console.error('PostgreSQL Pool Warning:', err.message));
+pool.on('error', (err) => console.error('[PG Pool Warning]', err.message));
 
 let dbStatusText = '⏳ Connecting to PostgreSQL...';
 
@@ -46,6 +70,22 @@ const SCHEDULE_15H = [
 ];
 
 const CORE_SUBJECTS = SCHEDULE_15H.slice(0, 13);
+
+const SUBJECT_ALIASES: Record<string, string> = {
+  'MATHEMATICS': 'MATH',
+  'MATHS': 'MATH',
+  'INDIAN POLITY': 'POLITY',
+  'भारतीय राजव्यवस्था': 'POLITY',
+  'भारतीय राजव्यवस्था (INDIAN POLITY)': 'POLITY',
+  'BIOLOGY': 'GS MATHEMATICS',
+  'CURRENT AFFAIR': 'CURRENT AFFAIRS'
+};
+
+const normalizeSubject = (raw: string): string => {
+  const up = String(raw || '').trim().toUpperCase();
+  if (CORE_SUBJECTS.includes(up) || up.startsWith('MIXED')) return up;
+  return SUBJECT_ALIASES[up] || up;
+};
 
 const EXAM_TARGET_MAP: Record<string, string> = {
   'HISTORY': 'UPSC | State PSC | RO/ARO | SSC | Railway | TET',
@@ -81,12 +121,12 @@ const SYLLABUS_MAP: Record<string, string[]> = {
   'HINDI': ['हिंदी भाषा का विकास, बोलियां एवं देवनागरी लिपि', 'वर्णमाला: स्वर, व्यंजन, उच्चारण स्थान, अल्पप्राण-महाप्राण, घोष-अघोष', 'संधि एवं संधि-विच्छेद (स्वर, व्यंजन एवं विसर्ग संधि)', 'समास एवं समास-विग्रह (अव्ययीभाव से बहुव्रीहि तक)', 'उपसर्ग एवं प्रत्यय तथा शब्द रचना', 'तत्सम, तद्भव, देशज, विदेशज एवं संकर शब्द', 'संज्ञा, सर्वनाम, विशेषण, क्रिया, काल, वाच्य एवं अव्यय', 'लिंग, वचन एवं कारक चिन्ह (विभक्तियां)', 'पर्यायवाची एवं समानार्थी शब्द भंडार', 'विलोम (विपरीतार्थक) शब्द एवं अनेकार्थी/समश्रुत भिन्नार्थक शब्द', 'वाक्यांश के लिए एक शब्द (अनेक शब्दों के एक शब्द)', 'मुहावरे एवं लोकोक्तियां तथा उनका वाक्य प्रयोग', 'वर्तनी शुद्धि एवं वाक्यगत अशुद्धि संशोधन', 'रस, छंद (चौपाई, दोहा, सोरठा, कुंडलिया) एवं अलंकार', 'हिंदी साहित्य का इतिहास, प्रमुख रचनाएं, कवि, लेखक एवं पुरस्कार']
 };
 
-const APTITUDE_SUBS = ['MATH', 'ENGLISH', 'REASONING', 'GS MATHEMATICS'];
+const APTITUDE_SUBS = new Set(['MATH', 'ENGLISH', 'REASONING', 'GS MATHEMATICS']);
 const DIFF_TIERS = ['Easy', 'Medium', 'Hard', 'Ultra Hard', 'Max Hard'];
 const EXAMS = ['UPSC / UPPSC', 'SSC / Railway', 'Teaching / TET', 'All Competitive Exams'];
 
 const getPollTimer = (subject: string, diff: string): number => {
-  const isApt = APTITUDE_SUBS.includes(subject.toUpperCase());
+  const isApt = APTITUDE_SUBS.has(normalizeSubject(subject));
   const map: Record<string, number> = isApt
     ? { 'Easy': 30, 'Medium': 35, 'Hard': 40, 'Ultra Hard': 45, 'Max Hard': 55 }
     : { 'Easy': 15, 'Medium': 20, 'Hard': 25, 'Ultra Hard': 30, 'Max Hard': 40 };
@@ -94,8 +134,16 @@ const getPollTimer = (subject: string, diff: string): number => {
 };
 
 // =========================================================
-// RUNTIME STATE & CACHES
+// RUNTIME STATE, RAM CACHES & LIFECYCLE HANDLES
 // =========================================================
+interface ActiveGroupTest {
+  timer: NodeJS.Timeout;
+  subject: string;
+  currentQ: number;
+  deck: any[];
+  sending: boolean;
+}
+
 interface SoloSession {
   chatId: number;
   subject: string;
@@ -110,17 +158,26 @@ interface SoloSession {
   active: boolean;
 }
 
-const activeTests = new Map<number, { timer: NodeJS.Timeout; subject: string; currentQ: number }>();
+const activeTests = new Map<number, ActiveGroupTest>();
 const soloSessions = new Map<number, SoloSession>();
 const quizLobbies = new Map<number, { users: Map<number, string>; subject: string; updatedAt: number }>();
 const tempChatMsgs = new Map<number, number[]>();
-const userStates = new Map<number, { action: string; targetId?: number; meta?: string }>();
+const userStates = new Map<number, { action: string; targetId?: number; meta?: string; ts: number }>();
 const cfgCache = new Map<string, { val: string; ts: number }>();
 const banCache = new Map<number, { banned: boolean; ts: number }>();
 const knownChannels = new Map<number, number>();
 const rateLimitMap = new Map<number, number>();
+const pollCache = new Map<string, { chat_id: number; question_id: number; correct_index: number; ts: number }>();
 
-// Groq-only Model Management
+let subjectStatsCache: { map: Record<string, number>; total: number; ts: number } | null = null;
+const cronTasks: ReturnType<typeof cron.schedule>[] = [];
+const intervalHandles: NodeJS.Timeout[] = [];
+let autoSeedTimer: NodeJS.Timeout | null = null;
+let isShuttingDown = false;
+let isLaunching = false;
+let launchRetryDelay = 5000;
+
+// Groq-only High-Speed Model Management
 const GROQ_BASE_URL = 'https://api.groq.com/openai/v1';
 const GROQ_PRIORITY_MODELS = [
   'openai/gpt-oss-20b',
@@ -134,16 +191,24 @@ const deadModels = new Set<string>([
 const modelCooldownUntil = new Map<string, number>();
 let cachedGroqModels: { list: string[]; ts: number } | null = null;
 
-let isSeedingNow = false;
-let seedingStartedAt = 0;
-let lastSeedReport = '🟢 Groq V9.2 Seeder Active (Every 8m)';
+let isAutoSeeding = false;
+let autoSeedStartedAt = 0;
+let lastSeedReport = '🟢 Groq V10.0 Max-Speed Seeder Ready';
 let modelRotationCursor = 0;
 let seedCursor = 0;
 let todaySeededCount = 0;
 let todaySeedDayKey = '';
 
-const sleep = (ms: number) => new Promise(res => setTimeout(res, ms));
+const sleep = (ms: number) => new Promise((res) => setTimeout(res, ms));
 const escMd = (s: string) => String(s || '').replace(/[*_`[\]]/g, '').trim();
+const escHtml = (s: string) =>
+  String(s || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+
+const keyFingerprint = (gKey: string) => gKey.slice(-10);
 
 // =========================================================
 // NORMALIZED QUESTION FINGERPRINT (100% DUPLICATE BLOCKER)
@@ -168,9 +233,8 @@ const trackTempMessage = (chatId: number, msgId?: number) => {
 const clearTempGroupMessages = async (chatId: number) => {
   const ids = tempChatMsgs.get(chatId) || [];
   tempChatMsgs.delete(chatId);
-  for (const mid of ids) {
-    await bot.telegram.deleteMessage(chatId, mid).catch(() => {});
-  }
+  if (ids.length === 0) return;
+  await Promise.allSettled(ids.map((mid) => bot.telegram.deleteMessage(chatId, mid).catch(() => {})));
 };
 
 const fetchWithTimeout = async (url: string, options: RequestInit = {}, timeoutMs: number = 35000) => {
@@ -199,18 +263,49 @@ const safeEdit = async (ctx: any, text: string, extra: any = {}) => {
   }
 };
 
+const getISTDate = () => new Date(Date.now() + 5.5 * 3600 * 1000);
+
 const getTodayKey = (): string => {
-  const ist = new Date(Date.now() + 5.5 * 3600 * 1000);
+  const ist = getISTDate();
   return ist.getUTCFullYear() + '-' + String(ist.getUTCMonth() + 1).padStart(2, '0') + '-' + String(ist.getUTCDate()).padStart(2, '0');
 };
 
 const getMonthKey = (): string => {
-  const ist = new Date(Date.now() + 5.5 * 3600 * 1000);
+  const ist = getISTDate();
   return ist.getUTCFullYear() + '-' + String(ist.getUTCMonth() + 1).padStart(2, '0');
 };
 
 // =========================================================
-// DATABASE INITIALIZATION, SCHEMA AUTO-FIX & SEQUENCE SYNC
+// MEMORY CACHE PRUNER (ZERO MEMORY LEAK OVER 24x7 RUNS)
+// =========================================================
+const pruneMemoryCaches = () => {
+  const now = Date.now();
+  for (const [k, ts] of rateLimitMap.entries()) {
+    if (now - ts > 60000) rateLimitMap.delete(k);
+  }
+  for (const [k, v] of banCache.entries()) {
+    if (now - v.ts > 600000) banCache.delete(k);
+  }
+  for (const [k, v] of cfgCache.entries()) {
+    if (now - v.ts > 300000) cfgCache.delete(k);
+  }
+  for (const [k, v] of quizLobbies.entries()) {
+    if (now - v.updatedAt > 3600000) quizLobbies.delete(k);
+  }
+  for (const [k, v] of userStates.entries()) {
+    if (now - v.ts > 1800000) userStates.delete(k);
+  }
+  for (const [k, v] of pollCache.entries()) {
+    if (now - v.ts > 7200000) pollCache.delete(k);
+  }
+  for (const [k, ts] of modelCooldownUntil.entries()) {
+    if (now > ts) modelCooldownUntil.delete(k);
+  }
+  if (knownChannels.size > 500) knownChannels.clear();
+};
+
+// =========================================================
+// DATABASE INITIALIZATION, INDEXES & FAST STATS CACHE
 // =========================================================
 const syncQuestionsSequence = async () => {
   try {
@@ -222,6 +317,29 @@ const syncQuestionsSequence = async () => {
   } catch (e: any) {
     console.error('[DB SEQ SYNC WARN]', e?.message);
   }
+};
+
+const getSubjectStats = async (forceRefresh: boolean = false): Promise<{ map: Record<string, number>; total: number }> => {
+  if (!forceRefresh && subjectStatsCache && Date.now() - subjectStatsCache.ts < 180000) {
+    return { map: subjectStatsCache.map, total: subjectStatsCache.total };
+  }
+  const res = await pool.query('SELECT subject, COUNT(*)::int AS c FROM questions GROUP BY subject').catch(() => ({ rows: [] }));
+  const map: Record<string, number> = {};
+  let total = 0;
+  for (const r of res.rows) {
+    const cnt = Number(r.c || 0);
+    const sub = String(r.subject || '');
+    map[sub] = (map[sub] || 0) + cnt;
+    total += cnt;
+  }
+  subjectStatsCache = { map, total, ts: Date.now() };
+  return { map, total };
+};
+
+const bumpSubjectStatCache = (subject: string, delta: number) => {
+  if (!subjectStatsCache || delta <= 0) return;
+  subjectStatsCache.map[subject] = (subjectStatsCache.map[subject] || 0) + delta;
+  subjectStatsCache.total += delta;
 };
 
 const initDB = async (): Promise<boolean> => {
@@ -254,13 +372,16 @@ const initDB = async (): Promise<boolean> => {
       "ALTER TABLE questions ADD COLUMN IF NOT EXISTS created_at TIMESTAMP DEFAULT NOW()",
       "CREATE UNIQUE INDEX IF NOT EXISTS idx_questions_q_hash ON questions(q_hash) WHERE q_hash IS NOT NULL",
       "CREATE INDEX IF NOT EXISTS idx_questions_sub_diff ON questions(subject, difficulty)",
+      "CREATE INDEX IF NOT EXISTS idx_questions_sub_topic_id ON questions(subject, topic, id DESC)",
       "CREATE TABLE IF NOT EXISTS syllabus_progress (subject TEXT PRIMARY KEY, topic_index INT DEFAULT 0, cycles_completed INT DEFAULT 0)",
       "CREATE TABLE IF NOT EXISTS asked_history (chat_id BIGINT, question_id INT, asked_at TIMESTAMP DEFAULT NOW(), PRIMARY KEY (chat_id, question_id))",
       "ALTER TABLE asked_history ADD COLUMN IF NOT EXISTS asked_at TIMESTAMP DEFAULT NOW()",
       "CREATE INDEX IF NOT EXISTS idx_asked_history_chat ON asked_history(chat_id)",
+      "CREATE INDEX IF NOT EXISTS idx_asked_history_asked_at ON asked_history(asked_at)",
       "CREATE TABLE IF NOT EXISTS poll_tracking (poll_id TEXT PRIMARY KEY, chat_id BIGINT, question_id INT DEFAULT 0, correct_index INT, created_at TIMESTAMP DEFAULT NOW())",
       "ALTER TABLE poll_tracking ADD COLUMN IF NOT EXISTS question_id INT DEFAULT 0",
       "ALTER TABLE poll_tracking ADD COLUMN IF NOT EXISTS created_at TIMESTAMP DEFAULT NOW()",
+      "CREATE INDEX IF NOT EXISTS idx_poll_tracking_created ON poll_tracking(created_at)",
       "CREATE TABLE IF NOT EXISTS user_mistakes (user_id BIGINT, question_id INT, wrong_at TIMESTAMP DEFAULT NOW(), PRIMARY KEY (user_id, question_id))",
       "CREATE INDEX IF NOT EXISTS idx_user_mistakes_uid ON user_mistakes(user_id)",
       "CREATE TABLE IF NOT EXISTS test_scores (chat_id BIGINT, user_id BIGINT, username TEXT, right_count INT DEFAULT 0, wrong_count INT DEFAULT 0, net_marks NUMERIC(7,2) DEFAULT 0.00, PRIMARY KEY (chat_id, user_id))",
@@ -269,9 +390,16 @@ const initDB = async (): Promise<boolean> => {
       "CREATE TABLE IF NOT EXISTS bot_settings (key TEXT PRIMARY KEY, value TEXT)",
       "INSERT INTO bot_settings (key, value) VALUES ('fsub1_id', ''), ('fsub1_link', ''), ('fsub2_id', ''), ('fsub2_link', ''), ('fsub_enabled', 'false'), ('min_participants_enabled', 'true'), ('service_clean_enabled', 'true'), ('gift_tagline', '🎁 *विशेष घोषणा: 1 नवंबर से जो छात्र इस टेस्ट सीरीज़ में टॉप पर आएगा, उसे ₹100 का Gift Card इनाम में दिया जाएगा!*'), ('promo_msg', '💡 *Professor Bot Tip:* आप इस स्मार्ट क्विज़ बॉट को अपने ग्रुप या चैनल में जोड़कर छात्रों को इकट्ठा कर सकते हैं और अपना एजुकेशनल नेटवर्क तेजी से बढ़ा सकते हैं! (30 दिन बिल्कुल मुफ्त ट्रायल)'), ('seo_tags', '#UPSC #UPPSC #SSC #RailwayExams #LiveQuiz #TestSeries #DailyGK #ProfessorBot'), ('factory_on', 'true'), ('extra_ai_keys', '') ON CONFLICT (key) DO NOTHING"
     ];
-    for (const q of queries) await pool.query(q).catch(() => {});
 
-    // Auto-relax any legacy NOT NULL columns on questions table that lack defaults
+    for (const q of queries) {
+      await pool.query(q).catch((err) => {
+        if (!String(err?.message || '').includes('already exists')) {
+          console.warn('[initDB DDL Warn]', String(err?.message || '').substring(0, 90));
+        }
+      });
+    }
+
+    // Auto-relax any legacy NOT NULL columns lacking defaults
     const legacyCols = await pool.query(
       "SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'questions' AND is_nullable = 'NO' AND column_default IS NULL AND column_name NOT IN ('id', 'subject', 'question_text', 'option_a', 'option_b', 'option_c', 'option_d', 'correct_option')"
     ).catch(() => ({ rows: [] }));
@@ -280,8 +408,9 @@ const initDB = async (): Promise<boolean> => {
     }
 
     await syncQuestionsSequence();
+    await getSubjectStats(true);
     dbStatusText = '🟢 PostgreSQL Connected & Active';
-    console.log('Professor V9.2 Pro PostgreSQL Database Ready & Schema Verified!');
+    console.log('Professor V10.0 Ultra-Fast Pro DB Ready & Indexed!');
     return true;
   } catch (e: any) {
     dbStatusText = '🔴 DB Connection Error: ' + escMd(String(e?.message || 'Check DATABASE URL')).substring(0, 45);
@@ -292,10 +421,14 @@ const initDB = async (): Promise<boolean> => {
 
 const runDatabaseAutoCleaner = async () => {
   try {
-    await pool.query("DELETE FROM poll_tracking WHERE created_at < NOW() - INTERVAL '2 hours'").catch(() => {});
-    await pool.query("DELETE FROM asked_history WHERE asked_at < NOW() - INTERVAL '15 days'").catch(() => {});
-    await pool.query("DELETE FROM user_mistakes WHERE wrong_at < NOW() - INTERVAL '30 days'").catch(() => {});
-    const missing = await pool.query('SELECT id, question_text FROM questions WHERE q_hash IS NULL LIMIT 200').catch(() => ({ rows: [] }));
+    await Promise.allSettled([
+      pool.query("DELETE FROM poll_tracking WHERE created_at < NOW() - INTERVAL '2 hours'"),
+      pool.query("DELETE FROM asked_history WHERE asked_at < NOW() - INTERVAL '15 days'"),
+      pool.query("DELETE FROM user_mistakes WHERE wrong_at < NOW() - INTERVAL '30 days'")
+    ]);
+
+    // Backfill up to 400 missing hashes per cycle
+    const missing = await pool.query('SELECT id, question_text FROM questions WHERE q_hash IS NULL LIMIT 400').catch(() => ({ rows: [] }));
     for (const row of missing.rows) {
       const h = makeQuestionHash(row.question_text);
       await pool.query('UPDATE questions SET q_hash = $1 WHERE id = $2', [h, row.id]).catch(async () => {
@@ -303,20 +436,10 @@ const runDatabaseAutoCleaner = async () => {
       });
     }
     await syncQuestionsSequence();
-    console.log('[AUTO-CLEANER] Old polls, expired history & duplicates cleaned!');
+    await getSubjectStats(true);
+    console.log('[AUTO-CLEANER] Old polls, expired history & missing hashes cleaned!');
   } catch {}
 };
-
-setInterval(async () => {
-  try {
-    await pool.query('SELECT 1');
-    dbStatusText = '🟢 PostgreSQL Connected & Active';
-  } catch (e: any) {
-    dbStatusText = '🔴 DB Disconnected (' + escMd(String(e?.message || '')).substring(0, 35) + ')';
-  }
-}, 240000);
-
-setInterval(runDatabaseAutoCleaner, 7200000);
 
 const getCfg = async (k: string): Promise<string> => {
   const cached = cfgCache.get(k);
@@ -332,7 +455,128 @@ const setCfg = async (k: string, v: string) => {
 };
 
 // =========================================================
-// SECURITY SHIELD: ANTI-SPAM, CACHED GROUP SYNC & SERVICE CLEANER
+// FAST INDEXED QUESTION FETCHER (ZERO ILIKE FULL SCANS)
+// =========================================================
+const fetchQuestionsFast = async (
+  chatId: number,
+  subject: string,
+  limit: number,
+  difficulty?: string,
+  preferPyq?: boolean
+): Promise<any[]> => {
+  const isMixed = subject.startsWith('MIXED');
+  const normSub = normalizeSubject(subject);
+
+  const queryTier = async (sub: string | null, diff: string | null, excludeAsked: boolean, take: number) => {
+    const conds: string[] = [];
+    const params: any[] = [];
+    let idx = 1;
+
+    if (sub) {
+      conds.push(`q.subject = $${idx++}`);
+      params.push(sub);
+    }
+    if (diff) {
+      conds.push(`q.difficulty = $${idx++}`);
+      params.push(diff);
+    }
+    if (excludeAsked) {
+      conds.push(`NOT EXISTS (SELECT 1 FROM asked_history ah WHERE ah.chat_id = $${idx++} AND ah.question_id = q.id)`);
+      params.push(chatId);
+    }
+
+    const where = conds.length ? 'WHERE ' + conds.join(' AND ') : '';
+    let order = 'ORDER BY RANDOM()';
+    if (preferPyq !== undefined) {
+      order = `ORDER BY (q.is_pyq = $${idx++}) DESC, RANDOM()`;
+      params.push(preferPyq);
+    }
+    params.push(take);
+
+    const res = await pool.query(`SELECT q.* FROM questions q ${where} ${order} LIMIT $${idx}`, params).catch(() => ({ rows: [] }));
+    return res.rows;
+  };
+
+  // Balanced & ultra-fast MIXED fetch: sample across all 13 indexed subjects in parallel
+  if (isMixed) {
+    const shuffledSubs = [...CORE_SUBJECTS].sort(() => Math.random() - 0.5);
+    const perSub = Math.max(2, Math.ceil(limit / shuffledSubs.length) + 1);
+    const results = await Promise.all(shuffledSubs.map((s) => queryTier(s, difficulty || null, true, perSub)));
+    let combined = results.flat().sort(() => Math.random() - 0.5).slice(0, limit);
+    if (combined.length < limit) {
+      const fallback = await Promise.all(shuffledSubs.slice(0, 6).map((s) => queryTier(s, null, false, Math.ceil(limit / 4))));
+      const seen = new Set(combined.map((q) => q.id));
+      for (const q of fallback.flat()) {
+        if (!seen.has(q.id)) {
+          seen.add(q.id);
+          combined.push(q);
+          if (combined.length >= limit) break;
+        }
+      }
+    }
+    return combined;
+  }
+
+  let rows = await queryTier(normSub, difficulty || null, true, limit);
+  if (rows.length < limit && difficulty) {
+    const more = await queryTier(normSub, null, true, limit - rows.length);
+    const seen = new Set(rows.map((q) => q.id));
+    for (const q of more) if (!seen.has(q.id)) { seen.add(q.id); rows.push(q); }
+  }
+  if (rows.length < Math.min(limit, 5)) {
+    // Chat exhausted unseen pool -> allow repeats cleanly
+    const more = await queryTier(normSub, null, false, limit);
+    const seen = new Set(rows.map((q) => q.id));
+    for (const q of more) {
+      if (!seen.has(q.id)) {
+        seen.add(q.id);
+        rows.push(q);
+        if (rows.length >= limit) break;
+      }
+    }
+  }
+  return rows.slice(0, limit);
+};
+
+// Pre-build a 50-question progressive difficulty deck ONCE at test start (0ms latency per poll)
+const buildGroupTestDeck = async (chatId: number, subject: string, needed: number): Promise<any[]> => {
+  const tierResults = await Promise.all(
+    DIFF_TIERS.map((diff) => fetchQuestionsFast(chatId, subject, 10, diff, true))
+  );
+  const deck: any[] = [];
+  const seen = new Set<number>();
+
+  for (const tier of tierResults) {
+    for (const q of tier) {
+      if (!seen.has(q.id)) {
+        seen.add(q.id);
+        deck.push(q);
+      }
+    }
+  }
+
+  if (deck.length < needed) {
+    const extra = await fetchQuestionsFast(chatId, subject, needed - deck.length + 10);
+    for (const q of extra) {
+      if (!seen.has(q.id)) {
+        seen.add(q.id);
+        deck.push(q);
+        if (deck.length >= needed) break;
+      }
+    }
+  }
+
+  // Last-resort fallback if subject has very few Qs
+  if (deck.length === 0) {
+    const anyRes = await pool.query('SELECT * FROM questions ORDER BY RANDOM() LIMIT $1', [needed]).catch(() => ({ rows: [] }));
+    return anyRes.rows;
+  }
+
+  return deck.slice(0, needed);
+};
+
+// =========================================================
+// SECURITY SHIELD: ANTI-SPAM, CACHED GROUP SYNC & CLEANER
 // =========================================================
 const isGroupAdminOrMaster = async (ctx: any, chatId: number, uid: number): Promise<boolean> => {
   if (isMaster(uid)) return true;
@@ -368,7 +612,9 @@ bot.use(async (ctx, next) => {
       msgAny.delete_chat_photo ||
       msgAny.group_chat_created
     ) {
-      await ctx.deleteMessage().catch(() => {});
+      if ((await getCfg('service_clean_enabled')) !== 'false') {
+        await ctx.deleteMessage().catch(() => {});
+      }
       return;
     }
   }
@@ -379,7 +625,7 @@ bot.use(async (ctx, next) => {
 
     if (ctx.message || ctx.callbackQuery) {
       const lastTs = rateLimitMap.get(uid) || 0;
-      if (Date.now() - lastTs < 900) {
+      if (Date.now() - lastTs < 750) {
         if (ctx.callbackQuery) await ctx.answerCbQuery('⏳ कृपया धीरे क्लिक करें...').catch(() => {});
         return;
       }
@@ -408,16 +654,17 @@ const checkTwoFSub = async (uid: number) => {
     ['fsub1_id', 'fsub1_link', '📢 1. Join Main Official Channel'],
     ['fsub2_id', 'fsub2_link', '💬 2. Join Official Quiz Group / Channel']
   ];
-  for (const [idKey, linkKey, label] of pairs) {
-    const cid = await getCfg(idKey);
-    const link = await getCfg(linkKey);
-    if (cid && link) {
-      try {
-        const m = await bot.telegram.getChatMember(cid, uid);
-        if (['left', 'kicked'].includes(m.status)) missing.push({ title: label, link });
-      } catch {}
-    }
-  }
+  await Promise.all(
+    pairs.map(async ([idKey, linkKey, label]) => {
+      const [cid, link] = await Promise.all([getCfg(idKey), getCfg(linkKey)]);
+      if (cid && link) {
+        try {
+          const m = await bot.telegram.getChatMember(cid, uid);
+          if (['left', 'kicked'].includes(m.status)) missing.push({ title: label, link });
+        } catch {}
+      }
+    })
+  );
   return { ok: missing.length === 0, missing };
 };
 
@@ -427,8 +674,10 @@ const creditReferralIfEligible = async (uid: number) => {
     if (res.rows.length === 0) return;
     const u = res.rows[0];
     if (u.referred_by && !u.ref_credited && Number(u.referred_by) !== uid) {
-      await pool.query('UPDATE users SET ref_credited = TRUE WHERE telegram_id = $1', [uid]);
-      await pool.query('UPDATE users SET wallet_balance = COALESCE(wallet_balance, 0) + 5, referral_count = COALESCE(referral_count, 0) + 1 WHERE telegram_id = $1', [u.referred_by]);
+      await Promise.all([
+        pool.query('UPDATE users SET ref_credited = TRUE WHERE telegram_id = $1', [uid]),
+        pool.query('UPDATE users SET wallet_balance = COALESCE(wallet_balance, 0) + 5, referral_count = COALESCE(referral_count, 0) + 1 WHERE telegram_id = $1', [u.referred_by])
+      ]);
       await safeSend(u.referred_by, '🎉 *बधाई हो! नया रेफ़रल सफल हुआ!*\n👤 छात्र: *' + escMd(u.first_name || 'Student') + '* ने बॉट जॉइन कर लिया है।\n💰 आपके वॉलेट में *+₹5* जोड़ दिए गए हैं!');
     }
   } catch {}
@@ -455,7 +704,7 @@ const isGroupAllowedToPost = (row: any): { ok: boolean; reason: string; daysLeft
 };
 
 // =========================================================
-// A4 OFFLINE PRINTABLE PAPER (1ST DOWNLOAD FREE -> 10 STARS)
+// A4 OFFLINE PRINTABLE PAPER (XSS-SAFE + FAST QUERY)
 // =========================================================
 const sendGroupStarsInvoice = async (destChatId: number, targetGroupId: number) => {
   try {
@@ -484,39 +733,33 @@ const sendPdfStarsInvoice = async (destChatId: number, subject: string) => {
 };
 
 const deliverOfflineTestPaper = async (chatId: number, subject: string, asTextOnly: boolean = false, wasFreeQuota: boolean = false) => {
-  const isMixed = subject.startsWith('MIXED');
-  let qRes = await pool.query(
-    'SELECT * FROM questions WHERE ($1::boolean = TRUE OR subject ILIKE $2) ORDER BY is_pyq DESC, RANDOM() LIMIT 50',
-    [isMixed, '%' + subject + '%']
-  ).catch(() => ({ rows: [] }));
+  const normSub = normalizeSubject(subject);
+  const isMixed = normSub.startsWith('MIXED');
+  let rows = await fetchQuestionsFast(chatId, normSub, 50, undefined, true);
 
-  if (qRes.rows.length < 10) {
-    await generateQuestionsBatch(isMixed ? undefined : subject);
-    qRes = await pool.query(
-      'SELECT * FROM questions WHERE ($1::boolean = TRUE OR subject ILIKE $2) ORDER BY is_pyq DESC, RANDOM() LIMIT 50',
-      [isMixed, '%' + subject + '%']
-    ).catch(() => ({ rows: [] }));
+  if (rows.length < 10) {
+    await generateQuestionsBatch(isMixed ? undefined : normSub, true);
+    rows = await fetchQuestionsFast(chatId, normSub, 50, undefined, true);
   }
 
-  if (qRes.rows.length === 0) {
-    return safeSend(chatId, '⏳ *' + subject + '* के प्रश्न अभी तैयार किए जा रहे हैं। कृपया 1 मिनट बाद प्रयास करें।');
+  if (rows.length === 0) {
+    return safeSend(chatId, '⏳ *' + normSub + '* के प्रश्न अभी तैयार किए जा रहे हैं। कृपया 1 मिनट बाद प्रयास करें।');
   }
 
-  const rows = qRes.rows;
-  const dateStr = new Date(Date.now() + 5.5 * 3600 * 1000).toLocaleDateString('hi-IN');
-  const examTarget = EXAM_TARGET_MAP[subject] || 'All Competitive Exams';
+  const dateStr = getISTDate().toLocaleDateString('hi-IN');
+  const examTarget = EXAM_TARGET_MAP[normSub] || 'All Competitive Exams';
 
   let txtPaper = '============================================================\n';
   txtPaper += '        PROFESSOR OFFLINE TEST SERIES (MODEL PAPER)         \n';
   txtPaper += '============================================================\n';
-  txtPaper += 'Subject : ' + subject + '  |  Target : ' + examTarget + '\n';
+  txtPaper += 'Subject : ' + normSub + '  |  Target : ' + examTarget + '\n';
   txtPaper += 'Time    : 50 Mins   |  Max Marks : ' + rows.length + '  |  Negative : 1/4 (-0.25)\n';
   txtPaper += 'Date    : ' + dateStr + '\n';
   txtPaper += 'Candidate Name: ___________________ Roll No: _______________\n';
   txtPaper += '============================================================\n\n';
 
   rows.forEach((q, idx) => {
-    txtPaper += 'Q.' + (idx + 1) + ') [' + (q.topic || subject) + '] ' + q.question_text + '\n';
+    txtPaper += 'Q.' + (idx + 1) + ') [' + (q.topic || normSub) + '] ' + q.question_text + '\n';
     txtPaper += '   (A) ' + q.option_a + '      (B) ' + q.option_b + '\n';
     txtPaper += '   (C) ' + q.option_c + '      (D) ' + q.option_d + '\n\n';
   });
@@ -532,8 +775,8 @@ const deliverOfflineTestPaper = async (chatId: number, subject: string, asTextOn
     const txtBuf = Buffer.from(txtPaper, 'utf-8');
     return bot.telegram.sendDocument(
       chatId,
-      { source: txtBuf, filename: 'Editable_Paper_' + subject.replace(/\s+/g, '_') + '.txt' },
-      { caption: '📝 *Editable Text Format (' + subject + ')*\nआप इसे MS Word, Google Docs या Notepad में खोलकर अपने कोचिंग के नाम से एडिट और प्रिंट कर सकते हैं।' }
+      { source: txtBuf, filename: 'Editable_Paper_' + normSub.replace(/\s+/g, '_') + '.txt' },
+      { caption: '📝 *Editable Text Format (' + normSub + ')*\nआप इसे MS Word, Google Docs या Notepad में खोलकर अपने कोचिंग के नाम से एडिट और प्रिंट कर सकते हैं।' }
     );
   }
 
@@ -543,15 +786,15 @@ const deliverOfflineTestPaper = async (chatId: number, subject: string, asTextOn
 
   rows.forEach((q, idx) => {
     const qNum = idx + 1;
-    qHtml += '<div class="q-block"><div class="q-title"><b>Q.' + qNum + '.</b> ' + q.question_text + '</div>';
-    qHtml += '<div class="opts"><span>(A) ' + q.option_a + '</span><span>(B) ' + q.option_b + '</span><span>(C) ' + q.option_c + '</span><span>(D) ' + q.option_d + '</span></div></div>';
+    qHtml += '<div class="q-block"><div class="q-title"><b>Q.' + qNum + '.</b> ' + escHtml(q.question_text) + '</div>';
+    qHtml += '<div class="opts"><span>(A) ' + escHtml(q.option_a) + '</span><span>(B) ' + escHtml(q.option_b) + '</span><span>(C) ' + escHtml(q.option_c) + '</span><span>(D) ' + escHtml(q.option_d) + '</span></div></div>';
     omrHtml += '<div class="omr-row"><b>' + String(qNum).padStart(2, '0') + '.</b> <span class="bub">A</span><span class="bub">B</span><span class="bub">C</span><span class="bub">D</span></div>';
-    ansHtml += '<div class="ans-row"><b>Q.' + qNum + ': (' + q.correct_option + ')</b> — ' + (q.explanation || '') + '</div>';
+    ansHtml += '<div class="ans-row"><b>Q.' + qNum + ': (' + escHtml(q.correct_option) + ')</b> — ' + escHtml(q.explanation || '') + '</div>';
   });
 
   const htmlContent = [
     '<!DOCTYPE html><html lang="hi"><head><meta charset="UTF-8">',
-    '<title>A4 Question Paper - ' + subject + '</title>',
+    '<title>A4 Question Paper - ' + escHtml(normSub) + '</title>',
     '<style>',
     '@page { size: A4 portrait; margin: 10mm; }',
     'body { font-family: "Noto Sans Devanagari", Arial, sans-serif; font-size: 11.5px; color: #111; line-height: 1.38; margin: 0; padding: 12px; }',
@@ -574,9 +817,9 @@ const deliverOfflineTestPaper = async (chatId: number, subject: string, asTextOn
     '</style></head><body>',
     '<div class="no-print"><button class="btn-print" onclick="window.print()">🖨️ Save as A4 PDF / Print Paper</button><div style="margin-top:6px;font-size:12px;">मोबाइल या कंप्यूटर में ऊपर हरे बटन को दबाकर सीधे A4 PDF सेव या प्रिंट करें</div></div>',
     '<div class="header"><h1>PROFESSOR COMPETITIVE EXAM MODEL QUESTION PAPER</h1>',
-    '<div>Target Exams: ' + examTarget + '</div>',
-    '<div class="meta"><span>Subject: ' + subject + '</span><span>Total Questions: ' + rows.length + '</span><span>Time: 50 Mins</span><span>Max Marks: ' + rows.length + ' (Negative: -1/4)</span></div></div>',
-    '<div class="student-box"><span>Candidate Name: ________________________</span><span>Roll No: ______________</span><span>Date: ' + dateStr + '</span><span>Invigilator Sign: _________</span></div>',
+    '<div>Target Exams: ' + escHtml(examTarget) + '</div>',
+    '<div class="meta"><span>Subject: ' + escHtml(normSub) + '</span><span>Total Questions: ' + rows.length + '</span><span>Time: 50 Mins</span><span>Max Marks: ' + rows.length + ' (Negative: -1/4)</span></div></div>',
+    '<div class="student-box"><span>Candidate Name: ________________________</span><span>Roll No: ______________</span><span>Date: ' + escHtml(dateStr) + '</span><span>Invigilator Sign: _________</span></div>',
     '<div class="paper-cols">' + qHtml + '</div>',
     '<div class="page-break"><h2 style="text-align:center;margin:0 0 8px 0;">OMR ANSWER SHEET (अभ्यर्थी उत्तर पत्रक)</h2><div class="omr-grid">' + omrHtml + '</div></div>',
     '<div class="page-break"><h2 style="text-align:center;margin:0 0 8px 0;">OFFICIAL ANSWER KEY & EXPLANATIONS</h2><div class="ans-cols">' + ansHtml + '</div></div>',
@@ -586,18 +829,18 @@ const deliverOfflineTestPaper = async (chatId: number, subject: string, asTextOn
   const htmlBuf = Buffer.from(htmlContent, 'utf-8');
   await bot.telegram.sendDocument(
     chatId,
-    { source: htmlBuf, filename: 'A4_Model_Paper_' + subject.replace(/\s+/g, '_') + '.html' },
+    { source: htmlBuf, filename: 'A4_Model_Paper_' + normSub.replace(/\s+/g, '_') + '.html' },
     {
       caption:
         (wasFreeQuota ? '🎁 *आपका 1st FREE A4 Printable Model Paper अनलॉक हो गया है!*\n' : '') +
-        '📄 *A4 Coaching Test Paper (' + subject + ')*\n' +
+        '📄 *A4 Coaching Test Paper (' + normSub + ')*\n' +
         '━━━━━━━━━━━━━━━━━━━━━\n' +
         '✅ *शामिल हैं:* 2-Column ' + rows.length + ' Questions + OMR Sheet + Answer Key\n' +
         '🖨️ *कैसे प्रिंट करें:* फाइल खोलकर ऊपर *हरे बटन (Save as A4 PDF / Print)* पर क्लिक करें।',
       parse_mode: 'Markdown',
       ...Markup.inlineKeyboard([
-        [Markup.button.callback('📝 Get Editable Text (.txt) Fallback', 'pdf_txt_' + subject)],
-        [Markup.button.callback('⚠️ PDF Format Issue / Complaint to Admin', 'pdf_comp_' + subject)]
+        [Markup.button.callback('📝 Get Editable Text (.txt) Fallback', 'pdf_txt_' + normSub)],
+        [Markup.button.callback('⚠️ PDF Format Issue / Complaint to Admin', 'pdf_comp_' + normSub)]
       ])
     }
   );
@@ -621,16 +864,16 @@ bot.on('successful_payment', async (ctx) => {
 bot.action(/^pdf_txt_(.+)$/, async (ctx) => {
   const sub = ctx.match[1];
   await ctx.answerCbQuery('Sending Editable Text File...');
-  return deliverOfflineTestPaper(ctx.chat.id, sub, true, false);
+  return deliverOfflineTestPaper(ctx.chat?.id || ctx.from.id, sub, true, false);
 });
 
 bot.action(/^pdf_comp_(.+)$/, async (ctx) => {
   const sub = ctx.match[1];
-  userStates.set(ctx.from.id, { action: 'PDF_COMPLAINT', meta: sub });
+  userStates.set(ctx.from.id, { action: 'PDF_COMPLAINT', meta: sub, ts: Date.now() });
   await ctx.answerCbQuery();
-  await deliverOfflineTestPaper(ctx.chat.id, sub, true, false);
+  await deliverOfflineTestPaper(ctx.chat?.id || ctx.from.id, sub, true, false);
   return safeSend(
-    ctx.chat.id,
+    ctx.chat?.id || ctx.from.id,
     '📝 *हमने तुरंत आपके लिए Editable Text (.txt) फाइल ऊपर भेज दी है ताकि आपका काम न रुके!*\n\n' +
     '⚠️ कृपया अपनी समस्या नीचे लिखकर भेजें—आपकी शिकायत सीधे मास्टर एडमिन को भेज दी जाएगी:\n*(रद्द करने के लिए /cancel लिखें)*'
   );
@@ -646,8 +889,10 @@ bot.action(/^adm_sendtxt_(\d+)_(.+)$/, async (ctx) => {
 });
 
 // =========================================================
-// GROQ-ONLY STRICT SCHEMA QUESTION SEEDER (V9.2)
+// GROQ V10.0 MAX-SPEED ADAPTIVE BULK QUESTION SEEDER
 // =========================================================
+const SEED_BATCH_SIZE = 15;
+
 const MCQ_JSON_SCHEMA = {
   type: 'object',
   properties: {
@@ -680,18 +925,18 @@ const collectGroqKeys = async (): Promise<string[]> => {
   const rawTokens = [process.env.GROQ_API_KEY || '', extraDbKeys]
     .join(',')
     .split(/[\s,|;\n]+/)
-    .map(k => cleanEnv(k).replace(/^Bearer\s+/i, ''))
-    .filter(k => k.startsWith('gsk_') && k.length > 20);
+    .map((k) => cleanEnv(k).replace(/^Bearer\s+/i, ''))
+    .filter((k) => k.startsWith('gsk_') && k.length > 20);
 
   return Array.from(new Set(rawTokens));
 };
 
 const getActiveGroqModels = async (gKey: string): Promise<string[]> => {
   if (cachedGroqModels && Date.now() - cachedGroqModels.ts < 1800000) {
-    return cachedGroqModels.list.filter(m => !deadModels.has(m));
+    return cachedGroqModels.list.filter((m) => !deadModels.has(m));
   }
 
-  const fallbackList = GROQ_PRIORITY_MODELS.filter(m => !deadModels.has(m));
+  const fallbackList = GROQ_PRIORITY_MODELS.filter((m) => !deadModels.has(m));
   try {
     const r = await fetchWithTimeout(`${GROQ_BASE_URL}/models`, {
       headers: { Authorization: `Bearer ${gKey}` }
@@ -701,7 +946,7 @@ const getActiveGroqModels = async (gKey: string): Promise<string[]> => {
       const d: any = await r.json();
       if (d && Array.isArray(d.data)) {
         const availableSet = new Set<string>(d.data.map((m: any) => String(m.id || '')));
-        const prioritized = GROQ_PRIORITY_MODELS.filter(m => availableSet.has(m) && !deadModels.has(m));
+        const prioritized = GROQ_PRIORITY_MODELS.filter((m) => availableSet.has(m) && !deadModels.has(m));
         const extraSafe = Array.from(availableSet).filter((id: string) =>
           id &&
           !deadModels.has(id) &&
@@ -721,8 +966,6 @@ const getActiveGroqModels = async (gKey: string): Promise<string[]> => {
           return merged;
         }
       }
-    } else {
-      console.error(`[SEEDER] /models check HTTP ${r.status}`);
     }
   } catch (e: any) {
     console.error('[SEEDER] /models fetch error:', e?.message);
@@ -731,20 +974,21 @@ const getActiveGroqModels = async (gKey: string): Promise<string[]> => {
 };
 
 const getNextSubjectAndTopic = async (forcedSubject?: string): Promise<{ subject: string; topic: string }> => {
-  let subject = forcedSubject && SYLLABUS_MAP[forcedSubject] ? forcedSubject : '';
+  const normForced = forcedSubject ? normalizeSubject(forcedSubject) : '';
+  let subject = normForced && SYLLABUS_MAP[normForced] ? normForced : '';
 
   if (!subject) {
-    const countsRes = await pool.query('SELECT subject, COUNT(*) as c FROM questions GROUP BY subject').catch(() => ({ rows: [] }));
-    const countMap: Record<string, number> = {};
-    countsRes.rows.forEach((r: any) => { countMap[r.subject] = Number(r.c); });
-
+    const { map: countMap } = await getSubjectStats();
     let minSub = '';
-    let minVal = 999999;
+    let minVal = Number.MAX_SAFE_INTEGER;
     for (const s of CORE_SUBJECTS) {
       const c = countMap[s] || 0;
-      if (c < minVal) { minVal = c; minSub = s; }
+      if (c < minVal) {
+        minVal = c;
+        minSub = s;
+      }
     }
-    if (minSub && (minVal < 150 || seedCursor % 2 === 0)) {
+    if (minSub && (minVal < 200 || seedCursor % 2 === 0)) {
       subject = minSub;
     }
   }
@@ -757,7 +1001,10 @@ const getNextSubjectAndTopic = async (forcedSubject?: string): Promise<{ subject
 
   let tIdx = Number(progRes.rows[0]?.topic_index || 0);
   let cycles = Number(progRes.rows[0]?.cycles_completed || 0);
-  if (tIdx >= topics.length) { tIdx = 0; cycles++; }
+  if (tIdx >= topics.length) {
+    tIdx = 0;
+    cycles++;
+  }
 
   const topic = topics[tIdx];
   const nextIdx = (tIdx + 1) % topics.length;
@@ -816,24 +1063,26 @@ const normalizeCorrectOption = (rawAns: any, opts: [string, string, string, stri
   if (/^[(\[]?([ABCD])[)\].:\s]/i.test(upper)) return upper.match(/([ABCD])/)?.[1] || '';
   if (/^(OPTION\s*)?([ABCD])\b/i.test(upper)) return upper.match(/([ABCD])\b/)?.[1] || '';
   if (s === '0' || s === '1' || s === '2' || s === '3') return ['A', 'B', 'C', 'D'][Number(s)] || '';
-  const idx = opts.findIndex(o => o.toLowerCase() === s.toLowerCase());
+  const idx = opts.findIndex((o) => o.toLowerCase() === s.toLowerCase());
   if (idx !== -1) return ['A', 'B', 'C', 'D'][idx];
   const letterOnly = upper.replace(/[^ABCD]/g, '');
   return letterOnly.length === 1 ? letterOnly : '';
 };
 
+// 10x Faster Single-Query Bulk Insert with Duplicate Guard & Auto Sequence Sync
 const saveQuestionsToDB = async (
   arr: any[],
   subject: string,
   topic: string
 ): Promise<{ saved: number; skippedInvalid: number; skippedDup: number; dbError: string }> => {
-  let saved = 0;
   let skippedInvalid = 0;
   let skippedDup = 0;
   let dbError = '';
-  let seqSyncedOnError = false;
   const batchSeenHashes = new Set<string>();
-  const examType = (EXAM_TARGET_MAP[subject] || 'All Competitive Exams').substring(0, 45);
+  const normSub = normalizeSubject(subject);
+  const examType = (EXAM_TARGET_MAP[normSub] || 'All Competitive Exams').substring(0, 45);
+
+  const validRows: any[][] = [];
 
   for (const q of arr) {
     if (!q || typeof q !== 'object') { skippedInvalid++; continue; }
@@ -867,45 +1116,53 @@ const saveQuestionsToDB = async (
     const exp = String(q.explanation || 'NCERT एवं आयोग की आधिकारिक उत्तर-कुंजी द्वारा सत्यापित।').replace(/\s+/g, ' ').trim().substring(0, 180);
     const diff = DIFF_TIERS.includes(q.difficulty) ? q.difficulty : 'Medium';
 
-    const insertSql =
-      'INSERT INTO questions (subject, topic, exam_type, question_text, q_hash, option_a, option_b, option_c, option_d, correct_option, explanation, difficulty, is_pyq) ' +
-      'VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING id';
-    const params = [subject, topic, examType, qText, qHash, optA, optB, optC, optD, cOpt, exp, diff, Boolean(q.is_pyq)];
+    validRows.push([normSub, topic, examType, qText, qHash, optA, optB, optC, optD, cOpt, exp, diff, Boolean(q.is_pyq)]);
+  }
 
-    try {
-      const res = await pool.query(insertSql, params);
-      if (res && res.rowCount && res.rowCount > 0) saved++;
-    } catch (err: any) {
-      const code = String(err?.code || '');
-      const constraint = String(err?.constraint || '').toLowerCase();
-      if (code === '23505') {
-        if (constraint.includes('pkey') && !seqSyncedOnError) {
-          seqSyncedOnError = true;
-          await syncQuestionsSequence();
-          try {
-            const retryRes = await pool.query(insertSql, params);
-            if (retryRes && retryRes.rowCount && retryRes.rowCount > 0) { saved++; continue; }
-          } catch (retryErr: any) {
-            if (String(retryErr?.code) === '23505') { skippedDup++; continue; }
-            dbError = `${retryErr?.code || 'DB'}: ${String(retryErr?.message || '').substring(0, 55)}`;
-            console.error('[DB INSERT RETRY ERROR]', retryErr?.message);
-          }
-        } else {
-          skippedDup++;
-        }
-      } else {
-        dbError = `${code || 'DB'}: ${String(err?.message || '').substring(0, 55)}`;
-        console.error('[DB INSERT ERROR]', code, err?.message);
-      }
+  if (validRows.length === 0) {
+    return { saved: 0, skippedInvalid, skippedDup, dbError };
+  }
+
+  const placeholders: string[] = [];
+  const flatParams: any[] = [];
+  let p = 1;
+  for (const r of validRows) {
+    placeholders.push(`($${p++},$${p++},$${p++},$${p++},$${p++},$${p++},$${p++},$${p++},$${p++},$${p++},$${p++},$${p++},$${p++})`);
+    flatParams.push(...r);
+  }
+
+  const bulkSql =
+    'INSERT INTO questions (subject, topic, exam_type, question_text, q_hash, option_a, option_b, option_c, option_d, correct_option, explanation, difficulty, is_pyq) ' +
+    'VALUES ' + placeholders.join(',') +
+    ' ON CONFLICT DO NOTHING RETURNING id';
+
+  let saved = 0;
+  try {
+    let res = await pool.query(bulkSql, flatParams);
+    saved = Number(res.rowCount || 0);
+
+    // If 0 inserted, check once if sequence was desynced and retry cleanly
+    if (saved === 0) {
+      await syncQuestionsSequence();
+      res = await pool.query(bulkSql, flatParams);
+      saved = Number(res.rowCount || 0);
     }
+    skippedDup += Math.max(0, validRows.length - saved);
+  } catch (err: any) {
+    dbError = `${err?.code || 'DB'}: ${String(err?.message || '').substring(0, 55)}`;
+    console.error('[DB BULK INSERT ERROR]', dbError);
   }
 
-  const dKey = getTodayKey();
-  if (todaySeedDayKey !== dKey) {
-    todaySeedDayKey = dKey;
-    todaySeededCount = 0;
+  if (saved > 0) {
+    bumpSubjectStatCache(normSub, saved);
+    const dKey = getTodayKey();
+    if (todaySeedDayKey !== dKey) {
+      todaySeedDayKey = dKey;
+      todaySeededCount = 0;
+    }
+    todaySeededCount += saved;
   }
-  todaySeededCount += saved;
+
   return { saved, skippedInvalid, skippedDup, dbError };
 };
 
@@ -923,8 +1180,8 @@ const callGroqChatCompletion = async (
       { role: 'system', content: systemPrompt },
       { role: 'user', content: userPrompt }
     ],
-    temperature: 0.7,
-    max_completion_tokens: isGptOss ? 6000 : 4500
+    temperature: 0.72,
+    max_completion_tokens: isGptOss ? 6800 : 5200
   };
 
   if (formatMode === 'strict_schema' && isGptOss) {
@@ -951,20 +1208,27 @@ const callGroqChatCompletion = async (
       'Authorization': `Bearer ${gKey}`
     },
     body: JSON.stringify(body)
-  }, 38000);
+  }, 40000);
 
   const retryAfterSec = Number(r.headers.get('retry-after') || 0);
   const data: any = await r.json().catch(() => ({}));
   return { ok: r.ok, status: r.status, retryAfterSec, data };
 };
 
-const generateQuestionsBatch = async (forcedSub?: string): Promise<{ ok: boolean; count: number; sub: string; topic: string; provider: string; error?: string }> => {
-  if (isSeedingNow && (Date.now() - seedingStartedAt > 80000)) isSeedingNow = false;
-  if (isSeedingNow && !forcedSub) return { ok: false, count: 0, sub: 'BUSY', topic: '', provider: 'NONE' };
-  if ((await getCfg('factory_on')) === 'false' && !forcedSub) return { ok: false, count: 0, sub: 'PAUSED', topic: '', provider: 'NONE' };
+const generateQuestionsBatch = async (
+  forcedSub?: string,
+  manualTrigger: boolean = false,
+  keyOffset: number = 0
+): Promise<{ ok: boolean; count: number; sub: string; topic: string; provider: string; error?: string; allRateLimited?: boolean }> => {
+  const isBackground = !forcedSub && !manualTrigger;
 
-  isSeedingNow = true;
-  seedingStartedAt = Date.now();
+  if (isBackground) {
+    if (isAutoSeeding && Date.now() - autoSeedStartedAt > 90000) isAutoSeeding = false;
+    if (isAutoSeeding) return { ok: false, count: 0, sub: 'BUSY', topic: '', provider: 'NONE' };
+    if ((await getCfg('factory_on')) === 'false') return { ok: false, count: 0, sub: 'PAUSED', topic: '', provider: 'NONE' };
+    isAutoSeeding = true;
+    autoSeedStartedAt = Date.now();
+  }
 
   try {
     const groqKeys = await collectGroqKeys();
@@ -982,47 +1246,51 @@ const generateQuestionsBatch = async (forcedSub?: string): Promise<{ ok: boolean
       : 'Language: Pure, clear Hindi (Devanagari script). Keep technical terms in English brackets only if helpful.';
 
     const recentRes = await pool.query(
-      'SELECT option_a, option_b, option_c, option_d, correct_option FROM questions WHERE subject=$1 AND topic=$2 ORDER BY id DESC LIMIT 8',
+      'SELECT option_a, option_b, option_c, option_d, correct_option FROM questions WHERE subject=$1 AND topic=$2 ORDER BY id DESC LIMIT 10',
       [subject, topic]
     ).catch(() => ({ rows: [] }));
 
     const usedAnswers = recentRes.rows.map((r: any) => {
       const m: Record<string, string> = { A: r.option_a, B: r.option_b, C: r.option_c, D: r.option_d };
-      return String(m[r.correct_option] || r.option_a).substring(0, 28);
+      return String(m[r.correct_option] || r.option_a).substring(0, 26);
     }).filter(Boolean).join(', ');
 
     const systemPrompt =
       'You are an expert Indian Competitive Exam Question Setter (UPSC/UPPSC/SSC/Railway). ' +
-      'Respond strictly with a valid JSON object having a single key "questions" containing an array of 10 unique MCQ objects.';
+      `Respond strictly with a valid JSON object having a single key "questions" containing an array of ${SEED_BATCH_SIZE} unique MCQ objects.`;
 
     const userPrompt = [
-      `Generate 10 fresh, unique, NCERT-verified MCQs for ${examTarget}.`,
+      `Generate ${SEED_BATCH_SIZE} fresh, unique, NCERT-verified MCQs for ${examTarget}.`,
       `Subject: ${subject} | Topic: ${topic}`,
       langInstruction,
       usedAnswers ? `Avoid repeating answers already used: [${usedAnswers}].` : '',
-      'Mix difficulties: 2 Easy, 3 Medium, 2 Hard, 2 Ultra Hard, 1 Max Hard. Mark 3-4 as real PYQs (is_pyq: true) with [Exam Year] tag.',
+      'Mix difficulties: 3 Easy, 4 Medium, 3 Hard, 3 Ultra Hard, 2 Max Hard. Mark 4-5 as real PYQs (is_pyq: true) with [Exam Year] tag.',
       'Limits: question_text <= 200 chars, each option <= 80 chars, explanation <= 160 chars, all 4 options distinct.',
       'JSON format: {"questions":[{"question_text":"...","option_a":"...","option_b":"...","option_c":"...","option_d":"...","correct_option":"A","explanation":"...","difficulty":"Medium","is_pyq":false}]}'
     ].filter(Boolean).join('\n');
 
     let rateLimitedHits = 0;
+    let totalAttempts = 0;
     let lastErrorDetail = '';
+    const baseCursor = modelRotationCursor + keyOffset;
 
     for (let kIdx = 0; kIdx < groqKeys.length; kIdx++) {
-      const gKey = groqKeys[(modelRotationCursor + kIdx) % groqKeys.length];
+      const gKey = groqKeys[(baseCursor + kIdx) % groqKeys.length];
+      const keyId = keyFingerprint(gKey);
       const groqModels = await getActiveGroqModels(gKey);
 
       for (let i = 0; i < groqModels.length; i++) {
-        const mName = groqModels[(modelRotationCursor + i) % groqModels.length];
+        const mName = groqModels[(baseCursor + i) % groqModels.length];
         if (deadModels.has(mName)) continue;
 
-        const cooldownKey = `${kIdx}:${mName}`;
+        const cooldownKey = `${keyId}:${mName}`;
         const coolUntil = modelCooldownUntil.get(cooldownKey) || 0;
-        if (Date.now() < coolUntil && !forcedSub) {
+        if (Date.now() < coolUntil && !manualTrigger) {
           rateLimitedHits++;
           continue;
         }
 
+        totalAttempts++;
         const shortModel = mName.split('/').pop() || mName;
         const isGptOss = mName.startsWith('openai/gpt-oss');
 
@@ -1036,14 +1304,13 @@ const generateQuestionsBatch = async (forcedSub?: string): Promise<{ ok: boolean
           );
 
           if (!resp.ok && resp.status === 400) {
-            console.warn(`[SEEDER] ${shortModel} HTTP 400 (${resp.data?.error?.message || ''}), retrying plain mode...`);
             resp = await callGroqChatCompletion(gKey, mName, systemPrompt, userPrompt, 'none');
           }
 
           if (!resp.ok || resp.data?.error) {
             const errMsg = String(resp.data?.error?.message || resp.data?.error?.code || `HTTP ${resp.status}`);
             const lower = errMsg.toLowerCase();
-            lastErrorDetail = `${shortModel}: ${escMd(errMsg).substring(0, 65)}`;
+            lastErrorDetail = `${shortModel}: ${escMd(errMsg).substring(0, 60)}`;
             console.error(`[SEEDER ERROR] ${lastErrorDetail}`);
 
             if (resp.status === 401 || lower.includes('invalid api key')) {
@@ -1055,8 +1322,8 @@ const generateQuestionsBatch = async (forcedSub?: string): Promise<{ ok: boolean
             }
             if (resp.status === 429 || lower.includes('rate limit') || lower.includes('tokens per')) {
               const waitMs = resp.retryAfterSec > 0
-                ? Math.min(resp.retryAfterSec * 1000, 3600000)
-                : 15 * 60 * 1000;
+                ? Math.min(Math.max(resp.retryAfterSec * 1000, 30000), 1800000)
+                : 8 * 60 * 1000;
               modelCooldownUntil.set(cooldownKey, Date.now() + waitMs);
               rateLimitedHits++;
               continue;
@@ -1066,18 +1333,14 @@ const generateQuestionsBatch = async (forcedSub?: string): Promise<{ ok: boolean
 
           const choice = resp.data?.choices?.[0];
           const content = String(choice?.message?.content || '').trim();
-          const finishReason = String(choice?.finish_reason || 'unknown');
-
           if (!content) {
-            lastErrorDetail = `${shortModel}: empty content (finish=${finishReason})`;
-            console.warn(`[SEEDER WARN] ${lastErrorDetail}`);
+            lastErrorDetail = `${shortModel}: empty content`;
             continue;
           }
 
           const arr = parseAIQuestionsJson(content);
           if (arr.length === 0) {
-            lastErrorDetail = `${shortModel}: JSON parse empty (len=${content.length})`;
-            console.warn(`[SEEDER WARN] ${lastErrorDetail} | preview=${content.substring(0, 120)}`);
+            lastErrorDetail = `${shortModel}: JSON parse empty`;
             continue;
           }
 
@@ -1091,8 +1354,7 @@ const generateQuestionsBatch = async (forcedSub?: string): Promise<{ ok: boolean
 
           lastErrorDetail = stats.dbError
             ? `DB Err: ${escMd(stats.dbError)}`
-            : `${shortModel}: parsed ${arr.length}, 0 saved (dup=${stats.skippedDup}, inv=${stats.skippedInvalid})`;
-          console.warn(`[SEEDER ZERO SAVE] ${lastErrorDetail}`);
+            : `${shortModel}: 0 new (dup=${stats.skippedDup}, inv=${stats.skippedInvalid})`;
         } catch (err: any) {
           lastErrorDetail = `${shortModel}: ${escMd(String(err?.message || 'Timeout')).substring(0, 50)}`;
           console.error(`[SEEDER CATCH] ${lastErrorDetail}`);
@@ -1100,47 +1362,70 @@ const generateQuestionsBatch = async (forcedSub?: string): Promise<{ ok: boolean
       }
     }
 
-    const qCountRes = await pool.query('SELECT COUNT(*) FROM questions').catch(() => ({ rows: [{ count: 0 }] }));
-    const totalInDb = Number(qCountRes.rows[0]?.count || 0);
-    const statusMsg = rateLimitedHits > 0 && !lastErrorDetail
+    const { total: totalInDb } = await getSubjectStats();
+    const allRateLimited = rateLimitedHits > 0 && (totalAttempts === 0 || rateLimitedHits >= totalAttempts);
+    const statusMsg = allRateLimited
       ? `⏳ Groq Cooldown (${totalInDb} Qs Ready — Auto-Resumes soon)`
       : `⚠️ ${lastErrorDetail || 'No Groq model returned new Qs'} | DB: ${totalInDb} Qs`;
     lastSeedReport = escMd(statusMsg);
-    return { ok: false, count: 0, sub: subject, topic, provider: 'GROQ_WAIT', error: lastSeedReport };
+    return { ok: false, count: 0, sub: subject, topic, provider: 'GROQ_WAIT', error: lastSeedReport, allRateLimited };
   } catch (e: any) {
     const errText = escMd(String(e?.message || 'Unknown error'));
     lastSeedReport = '⚠️ Seeder Exception: ' + errText.substring(0, 60);
     console.error('[SEEDER FATAL]', e);
     return { ok: false, count: 0, sub: 'ERROR', topic: '', provider: 'NONE', error: errText };
   } finally {
-    isSeedingNow = false;
+    if (isBackground) isAutoSeeding = false;
   }
 };
 
-// Smart Auto-Seeder: Every 8 minutes
-setInterval(() => {
-  generateQuestionsBatch().catch(() => {});
-}, 480000);
+// Adaptive Max-Speed Auto-Seeder Loop (45s–120s based on active keys, backs off smoothly on 429)
+const scheduleNextAutoSeed = async (delayOverrideMs?: number) => {
+  if (isShuttingDown) return;
+  if (autoSeedTimer) clearTimeout(autoSeedTimer);
+
+  let nextMs = delayOverrideMs;
+  if (!nextMs) {
+    const keys = await collectGroqKeys().catch(() => []);
+    nextMs = Math.max(45000, Math.round(120000 / Math.max(1, keys.length)));
+  }
+
+  autoSeedTimer = setTimeout(async () => {
+    if (isShuttingDown) return;
+    const res = await generateQuestionsBatch().catch(() => ({ ok: false, allRateLimited: false } as any));
+    if (res?.allRateLimited) {
+      // Wait 3 minutes cleanly if all keys/models are cooling down
+      scheduleNextAutoSeed(180000);
+    } else {
+      scheduleNextAutoSeed();
+    }
+  }, nextMs);
+};
 
 // =========================================================
 // TOPIC META, LEADERBOARD & 3-PLAYER ONLINE LOBBY
 // =========================================================
 const getTopicSummaryMeta = async (subject: string) => {
-  const topics = SYLLABUS_MAP[subject] || ['संपूर्ण पाठ्यक्रम'];
-  const progRes = await pool.query('SELECT topic_index, cycles_completed FROM syllabus_progress WHERE subject=$1', [subject]).catch(() => ({ rows: [] }));
+  const normSub = normalizeSubject(subject);
+  const topics = SYLLABUS_MAP[normSub] || ['संपूर्ण पाठ्यक्रम'];
+  const [progRes, stats] = await Promise.all([
+    pool.query('SELECT topic_index FROM syllabus_progress WHERE subject=$1', [normSub]).catch(() => ({ rows: [] })),
+    getSubjectStats()
+  ]);
   const tIdx = Number(progRes.rows[0]?.topic_index || 0);
   const currentTopic = topics[tIdx % topics.length];
-  const totalQRes = await pool.query('SELECT COUNT(*) FROM questions WHERE subject=$1', [subject]).catch(() => ({ rows: [{ count: 0 }] }));
-  const totalSubjectQs = Number(totalQRes.rows[0]?.count || 0);
+  const totalSubjectQs = normSub.startsWith('MIXED') ? stats.total : (stats.map[normSub] || 0);
   return { currentTopic, totalSubjectQs };
 };
 
 const announceAndPinLeaderboard = async (chatId: number, subject: string) => {
   try {
     await clearTempGroupMessages(chatId);
-    const giftTag = await getCfg('gift_tagline');
-    const seoTags = await getCfg('seo_tags');
-    const top = await pool.query('SELECT user_id, username, right_count, wrong_count, net_marks FROM test_scores WHERE chat_id=$1 ORDER BY net_marks DESC, right_count DESC LIMIT 10', [chatId]);
+    const [giftTag, seoTags, top] = await Promise.all([
+      getCfg('gift_tagline'),
+      getCfg('seo_tags'),
+      pool.query('SELECT user_id, username, right_count, wrong_count, net_marks FROM test_scores WHERE chat_id=$1 ORDER BY net_marks DESC, right_count DESC LIMIT 10', [chatId])
+    ]);
 
     let msg = '🏛 *SUBJECT TEST CLOSED: ' + subject + '* 🏛\n';
     msg += '• 🎯 *Target:* ' + (EXAM_TARGET_MAP[subject] || 'All Exams') + '\n';
@@ -1172,8 +1457,10 @@ const announceAndPinLeaderboard = async (chatId: number, subject: string) => {
 
 const announceDailyClosingReport = async () => {
   const dayKey = getTodayKey();
-  const giftTag = await getCfg('gift_tagline');
-  const chs = await pool.query("SELECT chat_id FROM channels WHERE is_active=TRUE AND approval_status='APPROVED'").catch(() => ({ rows: [] }));
+  const [giftTag, chs] = await Promise.all([
+    getCfg('gift_tagline'),
+    pool.query("SELECT chat_id FROM channels WHERE is_active=TRUE AND approval_status='APPROVED'").catch(() => ({ rows: [] }))
+  ]);
 
   for (const c of chs.rows) {
     const cid = Number(c.chat_id);
@@ -1229,7 +1516,7 @@ const sendQuizSafe = async (chatId: number, questionText: string, opts: string[]
   try {
     return await bot.telegram.sendQuiz(chatId, questionText, opts, { correct_option_id: finalIdx, explanation, open_period: pollDuration, is_anonymous: false });
   } catch {
-    return await bot.telegram.sendQuiz(chatId, questionText, opts, { correct_option_id: finalIdx, explanation, open_period: pollDuration, is_anonymous: true });
+    return await bot.telegram.sendQuiz(chatId, questionText, opts, { correct_option_id: finalIdx, explanation, open_period: pollDuration, is_anonymous: true }).catch(() => null);
   }
 };
 
@@ -1255,17 +1542,31 @@ const openThreePlayerLobby = async (chatId: number, subject: string) => {
   if (sent && 'message_id' in sent) trackTempMessage(chatId, sent.message_id);
 };
 
+// =========================================================
+// INSTANT LIVE GROUP TEST ENGINE (PRE-FETCHED 50-Q RAM DECK)
+// =========================================================
 const startHourlySubjectTest = async (chatId: number, subject: string, resumeFromMinuteOffset: number = 0, forceStart: boolean = false) => {
   if (activeTests.has(chatId)) await stopTestInGroup(chatId, true);
   await clearTempGroupMessages(chatId);
   quizLobbies.delete(chatId);
 
-  let chRes = await pool.query('SELECT * FROM channels WHERE chat_id=$1', [chatId]).catch(() => ({ rows: [] }));
-  if (chRes.rows.length === 0) {
-    await pool.query("INSERT INTO channels(chat_id, title, chat_type, owner_id, is_active, approval_status, trial_ends_at) VALUES($1,'Quiz Group','supergroup',$2,TRUE,'APPROVED', NOW() + INTERVAL '30 days') ON CONFLICT DO NOTHING", [chatId, Number(ADMIN_ID)]).catch(() => {});
-    chRes = await pool.query('SELECT * FROM channels WHERE chat_id=$1', [chatId]).catch(() => ({ rows: [] }));
+  const normSub = normalizeSubject(subject);
+
+  const [chResInit, minCheckCfg, seoTags, meta] = await Promise.all([
+    pool.query('SELECT * FROM channels WHERE chat_id=$1', [chatId]).catch(() => ({ rows: [] })),
+    getCfg('min_participants_enabled'),
+    getCfg('seo_tags'),
+    getTopicSummaryMeta(normSub)
+  ]);
+
+  let ch = chResInit.rows[0];
+  if (!ch) {
+    await pool.query(
+      "INSERT INTO channels(chat_id, title, chat_type, owner_id, is_active, approval_status, trial_ends_at) VALUES($1,'Quiz Group','supergroup',$2,TRUE,'APPROVED', NOW() + INTERVAL '30 days') ON CONFLICT DO NOTHING",
+      [chatId, Number(ADMIN_ID)]
+    ).catch(() => {});
+    ch = { chat_id: chatId, title: 'Quiz Group', chat_type: 'supergroup', approval_status: 'APPROVED', is_active: true, checkpoints: {} };
   }
-  const ch = chRes.rows[0] || { chat_id: chatId, title: 'Quiz Group', chat_type: 'supergroup', approval_status: 'APPROVED', is_active: true };
 
   const perm = isGroupAllowedToPost(ch);
   if (!perm.ok) {
@@ -1276,85 +1577,71 @@ const startHourlySubjectTest = async (chatId: number, subject: string, resumeFro
     return;
   }
 
-  const minCheckOn = (await getCfg('min_participants_enabled')) !== 'false';
+  const minCheckOn = minCheckCfg !== 'false';
   if (minCheckOn && !forceStart && chatId < 0 && resumeFromMinuteOffset === 0 && ch.chat_type !== 'channel') {
-    return openThreePlayerLobby(chatId, subject);
+    return openThreePlayerLobby(chatId, normSub);
   }
 
-  const isMixed = subject.startsWith('MIXED');
-  const existingCountRes = await pool.query(
-    'SELECT COUNT(*) FROM questions WHERE ($1::boolean = TRUE OR subject ILIKE $2)',
-    [isMixed, '%' + subject + '%']
-  ).catch(() => ({ rows: [{ count: 0 }] }));
-
-  if (Number(existingCountRes.rows[0]?.count || 0) < 5) {
-    await generateQuestionsBatch(isMixed ? undefined : subject);
+  const isMixed = normSub.startsWith('MIXED');
+  if (!isMixed && meta.totalSubjectQs < 10) {
+    await generateQuestionsBatch(normSub, true);
   }
 
-  const savedQ = Number(ch.checkpoints?.[subject] || 0);
+  const savedQ = Number(ch.checkpoints?.[normSub] || 0);
   let currentQ = savedQ > 0 && savedQ < 50 ? savedQ : resumeFromMinuteOffset;
-  if (currentQ === 0) await pool.query('DELETE FROM test_scores WHERE chat_id=$1', [chatId]).catch(() => {});
+  const remainingNeeded = Math.max(1, 50 - currentQ);
 
-  const meta = await getTopicSummaryMeta(subject);
-  const seoTags = await getCfg('seo_tags');
+  // Parallel: reset scores (if fresh) + pre-fetch full question deck ONCE
+  const [deck] = await Promise.all([
+    buildGroupTestDeck(chatId, normSub, remainingNeeded),
+    currentQ === 0 ? pool.query('DELETE FROM test_scores WHERE chat_id=$1', [chatId]).catch(() => {}) : Promise.resolve()
+  ]);
+
+  if (deck.length === 0) {
+    return safeSend(chatId, `⚠️ *${normSub}* के प्रश्न अभी उपलब्ध नहीं हैं। कृपया कुछ सेकंड बाद पुनः प्रयास करें।`);
+  }
+
   const customCap = ch.custom_caption ? '• 📢 *Note:* ' + ch.custom_caption + '\n' : '';
 
   await safeSend(
     chatId,
-    '🏛 *LIVE TEST: ' + subject + '* ' + (currentQ > 0 ? '*(Resume Q.' + (currentQ + 1) + ')*' : '') + '\n' +
-    '• 🎯 *Exams:* ' + (EXAM_TARGET_MAP[subject] || 'All Exams') + '\n' +
+    '🏛 *LIVE TEST: ' + normSub + '* ' + (currentQ > 0 ? '*(Resume Q.' + (currentQ + 1) + ')*' : '') + '\n' +
+    '• 🎯 *Exams:* ' + (EXAM_TARGET_MAP[normSub] || 'All Exams') + '\n' +
     '• 📌 *Topic:* ' + meta.currentTopic + '\n' +
     '• ✅ *Question Bank:* ' + meta.totalSubjectQs + ' Unique Qs\n' +
     '• 📋 *Rule:* 50 Qs | ⚖️ -1/4 Negative | ⏱ 15s-55s\n' +
     customCap + seoTags,
     Markup.inlineKeyboard([
-      [Markup.button.callback('🛑 Stop Test (Admin)', 'pause_test_' + chatId), Markup.button.callback('📄 Get A4 PDF (1st Free)', 'buy_pdf_' + subject)]
+      [Markup.button.callback('🛑 Stop Test (Admin)', 'pause_test_' + chatId), Markup.button.callback('📄 Get A4 PDF (1st Free)', 'buy_pdf_' + normSub)]
     ])
   );
 
+  let deckCursor = 0;
+
   const sendNextQuestion = async () => {
-    currentQ++;
     const state = activeTests.get(chatId);
-    if (state) state.currentQ = currentQ;
-
-    if (currentQ > 50) {
-      await stopTestInGroup(chatId, false);
-      await pool.query("UPDATE channels SET checkpoints = jsonb_set(COALESCE(checkpoints, '{}'::jsonb), ARRAY[$1], '0'::jsonb) WHERE chat_id=$2", [subject, chatId]).catch(() => {});
-      await announceAndPinLeaderboard(chatId, subject);
-      return;
-    }
-
-    const tierIndex = Math.min(4, Math.floor((currentQ - 1) / 10));
-    const targetDiff = DIFF_TIERS[tierIndex];
-    const preferPyq = currentQ % 5 === 0;
+    if (!state || state.sending) return;
+    state.sending = true;
 
     try {
-      let qRes = await pool.query(
-        'SELECT * FROM questions WHERE ($1::boolean = TRUE OR subject ILIKE $2) AND difficulty = $3 AND id NOT IN (SELECT question_id FROM asked_history WHERE chat_id = $4) ORDER BY (is_pyq = $5) DESC, RANDOM() LIMIT 1',
-        [isMixed, '%' + subject + '%', targetDiff, chatId, preferPyq]
-      );
-      if (qRes.rows.length === 0) {
-        qRes = await pool.query('SELECT * FROM questions WHERE ($1::boolean = TRUE OR subject ILIKE $2) AND id NOT IN (SELECT question_id FROM asked_history WHERE chat_id = $3) ORDER BY RANDOM() LIMIT 1', [isMixed, '%' + subject + '%', chatId]);
-      }
-      if (qRes.rows.length === 0) {
-        await pool.query('DELETE FROM asked_history WHERE chat_id=$1', [chatId]).catch(() => {});
-        qRes = await pool.query('SELECT * FROM questions WHERE ($1::boolean = TRUE OR subject ILIKE $2) ORDER BY RANDOM() LIMIT 1', [isMixed, '%' + subject + '%']);
-      }
-      if (qRes.rows.length === 0) {
-        qRes = await pool.query('SELECT * FROM questions ORDER BY RANDOM() LIMIT 1');
-      }
-      if (qRes.rows.length === 0) {
-        await stopTestInGroup(chatId, true);
+      currentQ++;
+      state.currentQ = currentQ;
+
+      if (currentQ > 50 || deckCursor >= state.deck.length) {
+        await stopTestInGroup(chatId, false);
+        await pool.query("UPDATE channels SET checkpoints = jsonb_set(COALESCE(checkpoints, '{}'::jsonb), ARRAY[$1], '0'::jsonb) WHERE chat_id=$2", [normSub, chatId]).catch(() => {});
+        await announceAndPinLeaderboard(chatId, normSub);
         return;
       }
 
-      const q = qRes.rows[0];
-      await pool.query('INSERT INTO asked_history(chat_id, question_id, asked_at) VALUES($1,$2,NOW()) ON CONFLICT DO NOTHING', [chatId, q.id]).catch(() => {});
+      const q = state.deck[deckCursor++];
+      const tierIndex = Math.min(4, Math.floor((currentQ - 1) / 10));
+      const targetDiff = DIFF_TIERS[tierIndex];
 
-      const pollDuration = getPollTimer(q.subject || subject, q.difficulty || targetDiff);
+      const pollDuration = getPollTimer(q.subject || normSub, q.difficulty || targetDiff);
       const pyqTag = q.is_pyq ? '⭐PYQ ' : '';
-      const shortTopic = (q.topic || subject).substring(0, 24);
-      const shortExam = (EXAM_TARGET_MAP[q.subject || subject] || 'PSC/SSC').split('|').slice(0, 2).join('/');
+      const shortTopic = (q.topic || normSub).substring(0, 24);
+      const shortExam = (EXAM_TARGET_MAP[q.subject || normSub] || 'PSC/SSC').split('|').slice(0, 2).join('/');
       const qHeader = 'Q.' + currentQ + '/50 | ' + (q.difficulty || targetDiff) + ' (' + pollDuration + 's) | 🎯' + shortExam.trim() + '\n📌 ' + shortTopic + ' ' + pyqTag + '\n';
       const questionText = (qHeader + q.question_text).substring(0, 298);
       const opts = [q.option_a.substring(0, 95), q.option_b.substring(0, 95), q.option_c.substring(0, 95), q.option_d.substring(0, 95)];
@@ -1362,15 +1649,25 @@ const startHourlySubjectTest = async (chatId: number, subject: string, resumeFro
       const finalIdx = cIdx !== -1 ? cIdx : 0;
 
       const sentPoll = await sendQuizSafe(chatId, questionText, opts, finalIdx, '💡 ' + (q.explanation || 'सत्यापित उत्तर।').substring(0, 185), pollDuration);
+
+      // Async DB bookkeeping (non-blocking for quiz flow)
+      pool.query('INSERT INTO asked_history(chat_id, question_id, asked_at) VALUES($1,$2,NOW()) ON CONFLICT DO NOTHING', [chatId, q.id]).catch(() => {});
+
       if (sentPoll?.poll?.id) {
-        await pool.query('INSERT INTO poll_tracking(poll_id, chat_id, question_id, correct_index) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING', [sentPoll.poll.id, chatId, q.id, finalIdx]).catch(() => {});
+        pollCache.set(sentPoll.poll.id, { chat_id: chatId, question_id: q.id, correct_index: finalIdx, ts: Date.now() });
+        pool.query('INSERT INTO poll_tracking(poll_id, chat_id, question_id, correct_index) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING', [sentPoll.poll.id, chatId, q.id, finalIdx]).catch(() => {});
       }
-    } catch {}
+    } catch (e: any) {
+      console.error('[QUIZ SEND ERR]', chatId, e?.message);
+    } finally {
+      const s = activeTests.get(chatId);
+      if (s) s.sending = false;
+    }
   };
 
-  sendNextQuestion();
   const timer = setInterval(sendNextQuestion, 60000);
-  activeTests.set(chatId, { timer, subject, currentQ });
+  activeTests.set(chatId, { timer, subject: normSub, currentQ, deck, sending: false });
+  sendNextQuestion();
 };
 
 // =========================================================
@@ -1443,7 +1740,8 @@ const sendNextSoloQuestion = async (uid: number) => {
 
   if (sent?.poll?.id) {
     session.currentPollId = sent.poll.id;
-    await pool.query('INSERT INTO poll_tracking(poll_id, chat_id, question_id, correct_index) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING', [sent.poll.id, session.chatId, q.id, finalIdx]).catch(() => {});
+    pollCache.set(sent.poll.id, { chat_id: session.chatId, question_id: q.id, correct_index: finalIdx, ts: Date.now() });
+    pool.query('INSERT INTO poll_tracking(poll_id, chat_id, question_id, correct_index) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING', [sent.poll.id, session.chatId, q.id, finalIdx]).catch(() => {});
   }
 
   if (session.nextTimer) clearTimeout(session.nextTimer);
@@ -1480,7 +1778,7 @@ const launchSoloSession = async (ctx: any, subject: string, questions: any[], mo
 
   const label = mode === 'MISTAKES'
     ? `📓 *MISTAKE REVISION STARTED (${questions.length} Questions)*\n*नियम:* सही उत्तर देने पर सवाल Mistake List से हट जाएगा। हर उत्तर के बाद अगला सवाल अपने आप आएगा!`
-    : `⚡ *LIVE SOLO TEST: ${subject} (${questions.length} Questions)*\n• ⚖️ *Marking:* +1.00 Right | -0.25 Wrong\n• ⏩ *Smart Flow:* उत्तर देते ही 2.5 सेकंड में अगला सवाल आएगा!`;
+    : `⚡ *LIVE SOLO TEST: ${subject} (${questions.length} Questions)*\n• ⚖️ *Marking:* +1.00 Right | -0.25 Wrong\n• ⏩ *Smart Flow:* उत्तर देते ही 2 सेकंड में अगला सवाल आएगा!`;
 
   await safeSend(
     ctx.chat.id,
@@ -1488,7 +1786,7 @@ const launchSoloSession = async (ctx: any, subject: string, questions: any[], mo
     Markup.inlineKeyboard([[Markup.button.callback('🛑 End Test & See Scorecard', 'stop_solo')]])
   );
 
-  await sleep(800);
+  await sleep(600);
   sendNextSoloQuestion(uid);
 };
 
@@ -1504,8 +1802,7 @@ bot.action(/^ready_quiz_(-?\d+)$/, async (ctx) => {
     return ctx.answerCbQuery('🔥 इस ग्रुप में लाइव क्विज़ पहले से चल रहा है!', { show_alert: true });
   }
 
-  const ist = new Date(Date.now() + 5.5 * 3600 * 1000);
-  const sub = getSubjectForHour(ist.getUTCHours());
+  const sub = getSubjectForHour(getISTDate().getUTCHours());
 
   if (isMaster(ctx.from.id)) {
     await ctx.answerCbQuery('👑 Admin Instant Start: ' + sub + ' Quiz शुरू हो रहा है!');
@@ -1552,14 +1849,21 @@ bot.action(/^ready_quiz_(-?\d+)$/, async (ctx) => {
 
 bot.command('startquiz', async (ctx) => {
   if (ctx.chat.type === 'private') return ctx.reply('यह कमांड अपने ग्रुप के अंदर लिखें, या DM प्रैक्टिस के लिए /practice लिखें।');
-  const ist = new Date(Date.now() + 5.5 * 3600 * 1000);
-  const sub = getSubjectForHour(ist.getUTCHours());
+  const sub = getSubjectForHour(getISTDate().getUTCHours());
   if (await isGroupAdminOrMaster(ctx, ctx.chat.id, ctx.from.id)) return startHourlySubjectTest(ctx.chat.id, sub, 0, true);
   return openThreePlayerLobby(ctx.chat.id, sub);
 });
 
+bot.command('stopquiz', async (ctx) => {
+  if (ctx.chat.type === 'private') return finishSoloSession(ctx.from.id, true);
+  if (!(await isGroupAdminOrMaster(ctx, ctx.chat.id, ctx.from.id))) {
+    return ctx.reply('⚠️ केवल ग्रुप एडमिन या मास्टर एडमिन ही लाइव टेस्ट रोक सकते हैं।');
+  }
+  await stopTestInGroup(ctx.chat.id, true);
+});
+
 // =========================================================
-// POLL ANSWER TRACKER + SEQUENTIAL SOLO AUTO-ADVANCE
+// ULTRA-FAST POLL ANSWER TRACKER (RAM CACHE + PARALLEL UPSERTS)
 // =========================================================
 bot.on('poll_answer', async (ctx) => {
   try {
@@ -1569,48 +1873,61 @@ bot.on('poll_answer', async (ctx) => {
     const uname = escMd(ans.user.first_name || ans.user.username || 'Student').substring(0, 18);
     const chosen = ans.option_ids[0];
 
-    const pRes = await pool.query('SELECT chat_id, question_id, correct_index FROM poll_tracking WHERE poll_id=$1', [ans.poll_id]);
-    if (pRes.rows.length === 0) return;
-    const { chat_id, question_id, correct_index } = pRes.rows[0];
+    let pollMeta = pollCache.get(ans.poll_id);
+    if (!pollMeta) {
+      const pRes = await pool.query('SELECT chat_id, question_id, correct_index FROM poll_tracking WHERE poll_id=$1', [ans.poll_id]);
+      if (pRes.rows.length === 0) return;
+      pollMeta = {
+        chat_id: Number(pRes.rows[0].chat_id),
+        question_id: Number(pRes.rows[0].question_id),
+        correct_index: Number(pRes.rows[0].correct_index),
+        ts: Date.now()
+      };
+      pollCache.set(ans.poll_id, pollMeta);
+    }
 
-    const isRight = chosen === Number(correct_index);
+    const { chat_id, question_id, correct_index } = pollMeta;
+    const isRight = chosen === correct_index;
     const rInc = isRight ? 1 : 0;
     const wInc = isRight ? 0 : 1;
     const markDelta = isRight ? 1.00 : -0.25;
-
-    if (Number(question_id) > 0) {
-      if (!isRight) {
-        await pool.query('INSERT INTO user_mistakes(user_id, question_id, wrong_at) VALUES($1,$2,NOW()) ON CONFLICT (user_id, question_id) DO UPDATE SET wrong_at=NOW()', [uid, question_id]).catch(() => {});
-      } else {
-        await pool.query('DELETE FROM user_mistakes WHERE user_id=$1 AND question_id=$2', [uid, question_id]).catch(() => {});
-      }
-    }
-
-    await pool.query(
-      'INSERT INTO test_scores (chat_id, user_id, username, right_count, wrong_count, net_marks) VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (chat_id, user_id) DO UPDATE SET username = $3, right_count = test_scores.right_count + $4, wrong_count = test_scores.wrong_count + $5, net_marks = test_scores.net_marks + $6',
-      [chat_id, uid, uname, rInc, wInc, markDelta]
-    );
-
     const dayKey = getTodayKey();
-    await pool.query(
-      'INSERT INTO daily_scores (day_key, chat_id, user_id, username, right_count, wrong_count, net_marks) VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (day_key, chat_id, user_id) DO UPDATE SET username = $4, right_count = daily_scores.right_count + $5, wrong_count = daily_scores.wrong_count + $6, net_marks = daily_scores.net_marks + $7',
-      [dayKey, chat_id, uid, uname, rInc, wInc, markDelta]
-    );
-
     const monthKey = getMonthKey();
-    await pool.query(
-      'INSERT INTO monthly_scores (month_key, user_id, username, right_count, wrong_count, net_marks) VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (month_key, user_id) DO UPDATE SET username = $3, right_count = monthly_scores.right_count + $4, wrong_count = monthly_scores.wrong_count + $5, net_marks = monthly_scores.net_marks + $6',
-      [monthKey, uid, uname, rInc, wInc, markDelta]
-    );
 
+    // Immediate solo auto-advance (doesn't wait on DB latency!)
     const solo = soloSessions.get(uid);
     if (solo && solo.active && solo.currentPollId === ans.poll_id) {
       if (isRight) solo.right++;
       else solo.wrong++;
       solo.currentPollId = undefined;
       if (solo.nextTimer) clearTimeout(solo.nextTimer);
-      solo.nextTimer = setTimeout(() => sendNextSoloQuestion(uid), 2500);
+      solo.nextTimer = setTimeout(() => sendNextSoloQuestion(uid), 2000);
     }
+
+    const writes: Promise<any>[] = [
+      pool.query(
+        'INSERT INTO test_scores (chat_id, user_id, username, right_count, wrong_count, net_marks) VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (chat_id, user_id) DO UPDATE SET username = $3, right_count = test_scores.right_count + $4, wrong_count = test_scores.wrong_count + $5, net_marks = test_scores.net_marks + $6',
+        [chat_id, uid, uname, rInc, wInc, markDelta]
+      ),
+      pool.query(
+        'INSERT INTO daily_scores (day_key, chat_id, user_id, username, right_count, wrong_count, net_marks) VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (day_key, chat_id, user_id) DO UPDATE SET username = $4, right_count = daily_scores.right_count + $5, wrong_count = daily_scores.wrong_count + $6, net_marks = daily_scores.net_marks + $7',
+        [dayKey, chat_id, uid, uname, rInc, wInc, markDelta]
+      ),
+      pool.query(
+        'INSERT INTO monthly_scores (month_key, user_id, username, right_count, wrong_count, net_marks) VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (month_key, user_id) DO UPDATE SET username = $3, right_count = monthly_scores.right_count + $4, wrong_count = monthly_scores.wrong_count + $5, net_marks = monthly_scores.net_marks + $6',
+        [monthKey, uid, uname, rInc, wInc, markDelta]
+      )
+    ];
+
+    if (question_id > 0) {
+      writes.push(
+        isRight
+          ? pool.query('DELETE FROM user_mistakes WHERE user_id=$1 AND question_id=$2', [uid, question_id])
+          : pool.query('INSERT INTO user_mistakes(user_id, question_id, wrong_at) VALUES($1,$2,NOW()) ON CONFLICT (user_id, question_id) DO UPDATE SET wrong_at=NOW()', [uid, question_id])
+      );
+    }
+
+    await Promise.allSettled(writes);
   } catch {}
 });
 
@@ -1620,16 +1937,18 @@ const getSubjectForHour = (istHour: number): string => {
 };
 
 const getNextISTHourSubject = (): string => {
-  const ist = new Date(Date.now() + 5.5 * 3600 * 1000);
-  return getSubjectForHour((ist.getUTCHours() + 1) % 24);
+  return getSubjectForHour((getISTDate().getUTCHours() + 1) % 24);
 };
 
 const sendPreTestReminders = async (minsLeft: number) => {
   const nextSub = getNextISTHourSubject();
-  const meta = await getTopicSummaryMeta(nextSub);
-  const chs = await pool.query("SELECT * FROM channels WHERE is_active=TRUE AND approval_status='APPROVED'").catch(() => ({ rows: [] }));
-  const users = await pool.query('SELECT telegram_id, first_name FROM users WHERE alerts_enabled=TRUE AND is_banned=FALSE AND ($1 = ANY(preferred_subjects) OR $2 = TRUE)', [nextSub, nextSub.startsWith('MIXED')]).catch(() => ({ rows: [] }));
-  const mentionList = users.rows.slice(0, 20).map(u => '[' + escMd(u.first_name || 'Student') + '](tg://user?id=' + u.telegram_id + ')').join(', ');
+  const [meta, chs, users] = await Promise.all([
+    getTopicSummaryMeta(nextSub),
+    pool.query("SELECT * FROM channels WHERE is_active=TRUE AND approval_status='APPROVED'").catch(() => ({ rows: [] })),
+    pool.query('SELECT telegram_id, first_name FROM users WHERE alerts_enabled=TRUE AND is_banned=FALSE AND ($1 = ANY(preferred_subjects) OR $2 = TRUE)', [nextSub, nextSub.startsWith('MIXED')]).catch(() => ({ rows: [] }))
+  ]);
+
+  const mentionList = users.rows.slice(0, 20).map((u) => '[' + escMd(u.first_name || 'Student') + '](tg://user?id=' + u.telegram_id + ')').join(', ');
 
   for (const ch of chs.rows) {
     if (!isGroupAllowedToPost(ch).ok) continue;
@@ -1663,24 +1982,23 @@ const sendPreTestReminders = async (minsLeft: number) => {
   }
 };
 
-cron.schedule('50 7-21 * * *', () => sendPreTestReminders(10), { timezone: 'Asia/Kolkata' });
-cron.schedule('55 7-21 * * *', () => sendPreTestReminders(5), { timezone: 'Asia/Kolkata' });
-cron.schedule('59 7-21 * * *', () => sendPreTestReminders(1), { timezone: 'Asia/Kolkata' });
-
-cron.schedule('0 8-22 * * *', async () => {
-  const ist = new Date(Date.now() + 5.5 * 3600 * 1000);
-  const sub = getSubjectForHour(ist.getUTCHours());
-  const chs = await pool.query("SELECT chat_id FROM channels WHERE is_active=TRUE AND approval_status='APPROVED'").catch(() => ({ rows: [] }));
-  for (const c of chs.rows) {
-    startHourlySubjectTest(Number(c.chat_id), sub, 0, false);
-    await sleep(350);
-  }
-}, { timezone: 'Asia/Kolkata' });
-
-cron.schedule('0 23 * * *', () => announceDailyClosingReport(), { timezone: 'Asia/Kolkata' });
+cronTasks.push(
+  cron.schedule('50 7-21 * * *', () => sendPreTestReminders(10), { timezone: 'Asia/Kolkata' }),
+  cron.schedule('55 7-21 * * *', () => sendPreTestReminders(5), { timezone: 'Asia/Kolkata' }),
+  cron.schedule('59 7-21 * * *', () => sendPreTestReminders(1), { timezone: 'Asia/Kolkata' }),
+  cron.schedule('0 8-22 * * *', async () => {
+    const sub = getSubjectForHour(getISTDate().getUTCHours());
+    const chs = await pool.query("SELECT chat_id FROM channels WHERE is_active=TRUE AND approval_status='APPROVED'").catch(() => ({ rows: [] }));
+    for (const c of chs.rows) {
+      startHourlySubjectTest(Number(c.chat_id), sub, 0, false);
+      await sleep(350);
+    }
+  }, { timezone: 'Asia/Kolkata' }),
+  cron.schedule('0 23 * * *', () => announceDailyClosingReport(), { timezone: 'Asia/Kolkata' })
+);
 
 const autoResumeOnServerBoot = async () => {
-  const ist = new Date(Date.now() + 5.5 * 3600 * 1000);
+  const ist = getISTDate();
   const hr = ist.getUTCHours();
   const min = ist.getUTCMinutes();
   if (hr >= 8 && hr <= 22 && min >= 1 && min <= 48) {
@@ -1688,7 +2006,10 @@ const autoResumeOnServerBoot = async () => {
     const chs = await pool.query("SELECT chat_id FROM channels WHERE is_active=TRUE AND approval_status='APPROVED'").catch(() => ({ rows: [] }));
     for (const c of chs.rows) {
       const cid = Number(c.chat_id);
-      if (!activeTests.has(cid)) { startHourlySubjectTest(cid, sub, min, true); await sleep(350); }
+      if (!activeTests.has(cid)) {
+        startHourlySubjectTest(cid, sub, min, true);
+        await sleep(350);
+      }
     }
   }
 };
@@ -1703,7 +2024,7 @@ const renderStudentReport = async (ctx: any) => {
   const [uRes, mRes, mistRes] = await Promise.all([
     pool.query('SELECT wallet_balance, referral_count, free_pdf_used, target_exam FROM users WHERE telegram_id=$1', [uid]).catch(() => ({ rows: [] })),
     pool.query('SELECT right_count, wrong_count, net_marks FROM monthly_scores WHERE month_key=$1 AND user_id=$2', [monthKey, uid]).catch(() => ({ rows: [] })),
-    pool.query('SELECT COUNT(*) FROM user_mistakes WHERE user_id=$1', [uid]).catch(() => ({ rows: [{ count: 0 }] }))
+    pool.query('SELECT COUNT(*)::int AS count FROM user_mistakes WHERE user_id=$1', [uid]).catch(() => ({ rows: [{ count: 0 }] }))
   ]);
 
   const u = uRes.rows[0] || { wallet_balance: 0, referral_count: 0, free_pdf_used: false, target_exam: 'UPSC / UPPSC' };
@@ -1776,40 +2097,31 @@ bot.command('practice', (ctx) => renderSoloPracticeMenu(ctx));
 bot.action('u_practice', (ctx) => renderSoloPracticeMenu(ctx));
 
 bot.action(/^solo_(.+)$/, async (ctx) => {
-  const sub = ctx.match[1];
+  const sub = normalizeSubject(ctx.match[1]);
   const isMixed = sub.startsWith('MIXED');
+  const chatId = ctx.chat?.id || ctx.from.id;
   await ctx.answerCbQuery('Preparing 10 Questions for ' + sub + '...');
 
-  let qRes = await pool.query(
-    'SELECT * FROM questions WHERE ($1::boolean = TRUE OR subject=$2) AND id NOT IN (SELECT question_id FROM asked_history WHERE chat_id=$3) ORDER BY RANDOM() LIMIT 10',
-    [isMixed, sub, ctx.chat.id]
-  ).catch(() => ({ rows: [] }));
+  let rows = await fetchQuestionsFast(chatId, sub, 10);
 
-  if (qRes.rows.length < 5) {
-    qRes = await pool.query(
-      'SELECT * FROM questions WHERE ($1::boolean = TRUE OR subject=$2) ORDER BY RANDOM() LIMIT 10',
-      [isMixed, sub]
-    ).catch(() => ({ rows: [] }));
+  if (rows.length === 0) {
+    await safeSend(chatId, `⏳ *${sub}* के नए सवाल Groq AI से तैयार किए जा रहे हैं, कृपया 10 सेकंड प्रतीक्षा करें...`);
+    await generateQuestionsBatch(isMixed ? undefined : sub, true);
+    rows = await fetchQuestionsFast(chatId, sub, 10);
   }
 
-  if (qRes.rows.length === 0) {
-    await safeSend(ctx.chat.id, `⏳ *${sub}* के नए सवाल Groq AI से तैयार किए जा रहे हैं, कृपया 10 सेकंड प्रतीक्षा करें...`);
-    await generateQuestionsBatch(isMixed ? undefined : sub);
-    qRes = await pool.query(
-      'SELECT * FROM questions WHERE ($1::boolean = TRUE OR subject=$2) ORDER BY RANDOM() LIMIT 10',
-      [isMixed, sub]
-    ).catch(() => ({ rows: [] }));
+  if (rows.length === 0) {
+    return safeSend(chatId, `⚠️ अभी *${sub}* के प्रश्न लोड नहीं हो सके। कृपया कुछ देर बाद प्रयास करें या दूसरा विषय चुनें।`);
   }
 
-  if (qRes.rows.length === 0) {
-    return safeSend(ctx.chat.id, `⚠️ अभी *${sub}* के प्रश्न लोड नहीं हो सके। कृपया कुछ देर बाद प्रयास करें या दूसरा विषय चुनें।`);
-  }
+  // Bulk mark asked_history cleanly
+  const vals = rows.map((_, i) => `($1, $${i + 2}, NOW())`).join(',');
+  pool.query(
+    `INSERT INTO asked_history(chat_id, question_id, asked_at) VALUES ${vals} ON CONFLICT DO NOTHING`,
+    [chatId, ...rows.map((q) => q.id)]
+  ).catch(() => {});
 
-  for (const q of qRes.rows) {
-    pool.query('INSERT INTO asked_history(chat_id, question_id, asked_at) VALUES($1,$2,NOW()) ON CONFLICT DO NOTHING', [ctx.chat.id, q.id]).catch(() => {});
-  }
-
-  return launchSoloSession(ctx, sub, qRes.rows, 'SOLO');
+  return launchSoloSession(ctx, sub, rows, 'SOLO');
 });
 
 // =========================================================
@@ -1820,9 +2132,9 @@ const renderMainMenu = async (ctx: any) => {
   const giftTag = await getCfg('gift_tagline');
   const adminPerms = 'post_messages+edit_messages+delete_messages+pin_messages+invite_users';
   const text =
-    '🎓 *प्रोफेसर स्मार्ट लाइव टेस्ट सीरीज़ (V9.2 Pro)*\n' +
+    '🎓 *प्रोफेसर स्मार्ट लाइव टेस्ट सीरीज़ (V10.0 Ultra-Fast Pro)*\n' +
     '• ⏰ *Live Time:* 8:00 AM – 11:00 PM (15 Hours Daily)\n' +
-    '• ⚡ *Smart Test Mode:* 1-by-1 Solo Quiz + Mistake Notebook + Report Card\n' +
+    '• ⚡ *Smart Test Mode:* Instant 1-by-1 Solo Quiz + Mistake Notebook + Report Card\n' +
     '• 🎁 *Freemium Offer:* 1st A4 PDF Paper *FREE* | Groups *30-Day FREE Trial*\n' +
     '• 💰 *Refer & Earn:* ₹5/Refer (Min Withdraw ₹99 via UPI)\n\n' + giftTag;
 
@@ -1909,7 +2221,7 @@ bot.start(async (ctx) => {
 
   const fsub = await checkTwoFSub(uid);
   if (!fsub.ok) {
-    const btns: any[][] = fsub.missing.map(m => [Markup.button.url(m.title, m.link)]);
+    const btns: any[][] = fsub.missing.map((m) => [Markup.button.url(m.title, m.link)]);
     btns.push([Markup.button.callback('✅ मैंने जॉइन कर लिया (Verify & Start)', 'verify_fsub')]);
     return safeSend(ctx.chat.id, '🔒 *अनिवार्य सूचना:*\nप्रोफेसर बॉट के सभी फीचर्स और 1st Free A4 PDF अनलॉक करने के लिए कृपया नीचे दिए गए दोनों ऑफिशियल ग्रुप और चैनल को जॉइन करें:', Markup.inlineKeyboard(btns));
   }
@@ -1958,14 +2270,13 @@ bot.action('u_withdraw', async (ctx) => {
   const r = await pool.query('SELECT wallet_balance FROM users WHERE telegram_id=$1', [uid]).catch(() => ({ rows: [] }));
   const bal = Number(r.rows[0]?.wallet_balance || 0);
   if (bal < 99) return ctx.answerCbQuery('❌ न्यूनतम निकासी ₹99 है! अभी आपका बैलेंस ₹' + bal + ' है।', { show_alert: true });
-  userStates.set(uid, { action: 'SUBMIT_UPI' });
+  userStates.set(uid, { action: 'SUBMIT_UPI', ts: Date.now() });
   await ctx.answerCbQuery();
-  return safeSend(ctx.chat.id, '🏦 *UPI Withdrawal (₹' + bal + '):* अपनी सही UPI ID और नाम लिखकर भेजें (/cancel रद्द करने के लिए):');
+  return safeSend(ctx.chat?.id || uid, '🏦 *UPI Withdrawal (₹' + bal + '):* अपनी सही UPI ID और नाम लिखकर भेजें (/cancel रद्द करने के लिए):');
 });
 
 const renderScheduleView = async (ctx: any) => {
-  const ist = new Date(Date.now() + 5.5 * 3600 * 1000);
-  const currentHr = ist.getUTCHours();
+  const currentHr = getISTDate().getUTCHours();
   const currentSub = getSubjectForHour(currentHr);
   let msg = '📅 *15-HOUR SCHEDULE (8 AM - 11 PM)*\n🟢 *Live Now:* *' + ((currentHr >= 8 && currentHr <= 22) ? currentSub : 'Closed (Opens 8 AM)') + '*\n━━━━━━━━━━━━━━━━━━━━━\n';
   SCHEDULE_15H.forEach((s, idx) => {
@@ -2001,8 +2312,8 @@ const renderPrefs = async (ctx: any) => {
   const u = r.rows[0] || { target_exam: EXAMS[0], preferred_subjects: [], alerts_enabled: true };
   const subs: string[] = u.preferred_subjects || [];
   const kb: any[][] = [
-    EXAMS.slice(0, 2).map(e => Markup.button.callback((u.target_exam === e ? '✅ ' : '') + e, 'setex_' + e)),
-    EXAMS.slice(2, 4).map(e => Markup.button.callback((u.target_exam === e ? '✅ ' : '') + e, 'setex_' + e))
+    EXAMS.slice(0, 2).map((e) => Markup.button.callback((u.target_exam === e ? '✅ ' : '') + e, 'setex_' + e)),
+    EXAMS.slice(2, 4).map((e) => Markup.button.callback((u.target_exam === e ? '✅ ' : '') + e, 'setex_' + e))
   ];
   for (let i = 0; i < CORE_SUBJECTS.length; i += 2) {
     const row = [Markup.button.callback((subs.includes(CORE_SUBJECTS[i]) ? '✅ ' : '⬜ ') + CORE_SUBJECTS[i], 'setsub_' + CORE_SUBJECTS[i])];
@@ -2020,7 +2331,7 @@ bot.action(/^setsub_(.+)$/, async (ctx) => {
   const s = ctx.match[1];
   const r = await pool.query('SELECT preferred_subjects FROM users WHERE telegram_id=$1', [ctx.from.id]);
   let arr: string[] = r.rows[0]?.preferred_subjects || [];
-  arr = arr.includes(s) ? arr.filter(x => x !== s) : [...arr, s];
+  arr = arr.includes(s) ? arr.filter((x) => x !== s) : [...arr, s];
   await pool.query('UPDATE users SET preferred_subjects=$1 WHERE telegram_id=$2', [arr, ctx.from.id]);
   return renderPrefs(ctx);
 });
@@ -2118,7 +2429,7 @@ bot.action('u_groups', async (ctx) => {
       ])
     );
   }
-  const kb: any[][] = r.rows.map(g => {
+  const kb: any[][] = r.rows.map((g) => {
     const p = isGroupAllowedToPost(g);
     return [Markup.button.callback((g.is_active ? '🟢 ' : '🔴 ') + g.title + ' (' + p.daysLeft + 'd left)', 'gpanel_' + g.chat_id)];
   });
@@ -2135,7 +2446,7 @@ const renderGroupPanel = async (ctx: any, chatId: number) => {
 
   const txt =
     '⚙️ *Group Panel: ' + escMd(g.title) + '*\n• 🆔 ID: ' + g.chat_id + ' | 👤 Owner: ' + (g.owner_id || 'N/A') + '\n' +
-    '• 📡 Schedule: *' + (g.is_active ? 'ON 🟢' : 'OFF 🔴') + '*\n' +
+    '• 📡 Schedule: *' + (g.is_active ? 'ON 🟢' : 'OFF 🔴') + '* | 🎮 Live: *' + (activeTests.has(chatId) ? 'RUNNING 🟢' : 'IDLE ⚪') + '*\n' +
     '• 🎁 Plan Status: *' + (perm.ok ? perm.reason + ' (' + perm.daysLeft + ' Days Left) ✅' : 'TRIAL EXPIRED ❌') + '*\n' +
     '• ✍️ Header: *' + (g.custom_caption || 'Default') + '*';
 
@@ -2155,16 +2466,15 @@ bot.action(/^gpanel_(-?\d+)$/, (ctx) => renderGroupPanel(ctx, Number(ctx.match[1
 bot.action(/^gtog_(-?\d+)$/, async (ctx) => { const cid = Number(ctx.match[1]); await pool.query('UPDATE channels SET is_active = NOT is_active WHERE chat_id=$1', [cid]); return renderGroupPanel(ctx, cid); });
 bot.action(/^gcap_(-?\d+)$/, async (ctx) => {
   const cid = Number(ctx.match[1]);
-  userStates.set(ctx.from.id, { action: 'SET_GRP_CAP', targetId: cid });
+  userStates.set(ctx.from.id, { action: 'SET_GRP_CAP', targetId: cid, ts: Date.now() });
   await ctx.answerCbQuery();
-  return safeSend(ctx.chat.id, '✍️ *कस्टम लाइन लिखें (/cancel रद्द करने के लिए):*');
+  return safeSend(ctx.chat?.id || ctx.from.id, '✍️ *कस्टम लाइन लिखें (/cancel रद्द करने के लिए):*');
 });
 bot.action(/^gpay_(-?\d+)$/, async (ctx) => { const cid = Number(ctx.match[1]); await ctx.answerCbQuery('Sending 100 Stars Invoice...'); return sendGroupStarsInvoice(ctx.chat?.id || ctx.from.id, cid); });
 
 bot.action(/^gstart_(-?\d+)$/, async (ctx) => {
   const cid = Number(ctx.match[1]);
-  const ist = new Date(Date.now() + 5.5 * 3600 * 1000);
-  const sub = getSubjectForHour(ist.getUTCHours());
+  const sub = getSubjectForHour(getISTDate().getUTCHours());
 
   if (await isGroupAdminOrMaster(ctx, cid, ctx.from.id)) {
     await ctx.answerCbQuery('👑 Admin Instant Start: ' + sub + ' Test शुरू हो रहा है!');
@@ -2185,43 +2495,47 @@ bot.action(/^pause_test_(-?\d+)$/, async (ctx) => {
 });
 
 // =========================================================
-// MASTER ADMIN PANEL (GROQ-ONLY KEYS, SUBJECT STATS & SEEDER)
+// MASTER ADMIN PANEL (INSTANT CACHED STATS + TURBO PARALLEL)
 // =========================================================
 const renderAdmin = async (ctx: any) => {
   if (!isMaster(ctx.from?.id)) return ctx.reply('🔒 केवल बॉट मालिक के लिए। (ID: ' + ctx.from?.id + ')');
 
   let uCnt = 0, gCnt = 0, qCnt = 0;
   try {
-    const [uRes, gRes, qRes] = await Promise.all([
-      pool.query('SELECT COUNT(*) FROM users'),
-      pool.query('SELECT COUNT(*) FROM channels WHERE is_active=TRUE'),
-      pool.query('SELECT COUNT(*) FROM questions')
+    const [uRes, gRes, qStats] = await Promise.all([
+      pool.query('SELECT COUNT(*)::int AS count FROM users'),
+      pool.query('SELECT COUNT(*)::int AS count FROM channels WHERE is_active=TRUE'),
+      getSubjectStats()
     ]);
     uCnt = Number(uRes.rows[0]?.count || 0);
     gCnt = Number(gRes.rows[0]?.count || 0);
-    qCnt = Number(qRes.rows[0]?.count || 0);
+    qCnt = qStats.total;
     dbStatusText = '🟢 PostgreSQL Connected & Active';
   } catch (e: any) {
     dbStatusText = '🔴 DB Error: ' + escMd(String(e?.message || '')).substring(0, 40);
   }
 
-  const fsubOn = await getCfg('fsub_enabled');
-  const minCheckOn = (await getCfg('min_participants_enabled')) !== 'false';
-  const facOn = await getCfg('factory_on');
-  const groqKeys = await collectGroqKeys();
+  const [fsubOn, minCheckCfg, facOn, groqKeys] = await Promise.all([
+    getCfg('fsub_enabled'),
+    getCfg('min_participants_enabled'),
+    getCfg('factory_on'),
+    collectGroqKeys()
+  ]);
+  const minCheckOn = minCheckCfg !== 'false';
+  const seedPaceSec = Math.max(45, Math.round(120 / Math.max(1, groqKeys.length)));
 
   const txt =
-    '👑 *PROFESSOR MASTER ADMIN PANEL (V9.2 Pro)* 👑\n' +
+    '👑 *PROFESSOR MASTER ADMIN PANEL (V10.0 Ultra-Fast)* 👑\n' +
     '• 🗄 *Database:* ' + dbStatusText + '\n' +
-    '• ⚡ *Groq Engine:* ' + groqKeys.length + ' Active Key(s) | GPT-OSS-20B / 120B / Llama-3.3\n' +
-    '• 👥 *Users:* *' + uCnt + '* | 📢 *Active Groups:* *' + gCnt + '*\n' +
-    '• 📚 *Unique Question Bank:* *' + qCnt + '* (Today: +' + todaySeededCount + ')\n' +
+    '• ⚡ *Groq Engine:* ' + groqKeys.length + ' Key(s) | Auto-Seed: *' + seedPaceSec + 's (+' + SEED_BATCH_SIZE + ' Qs)*\n' +
+    '• 👥 *Users:* *' + uCnt + '* | 📢 *Groups:* *' + gCnt + '* | 🎮 *Live Tests:* *' + activeTests.size + '*\n' +
+    '• 📚 *Question Bank:* *' + qCnt + '* (Today: +' + todaySeededCount + ')\n' +
     '• 📡 *Seeder Status:* ' + escMd(lastSeedReport) + '\n' +
     '• 👥 *3-User Ready Lobby:* *' + (minCheckOn ? 'ON 🟢' : 'OFF 🔴') + '*\n' +
     '• 🔐 *2-Channel Force Sub:* *' + (fsubOn === 'true' ? 'ON 🟢' : 'OFF 🔴') + '*';
 
   const kb: any[][] = [
-    [Markup.button.callback('🔑 Add Groq Keys', 'adm_set_keys'), Markup.button.callback('⚡ Seed +10 Qs', 'adm_gen10'), Markup.button.callback('🚀 Turbo +30 Qs', 'adm_gen30')],
+    [Markup.button.callback('🔑 Add Groq Keys', 'adm_set_keys'), Markup.button.callback('⚡ Seed +15 Qs', 'adm_gen10'), Markup.button.callback('🚀 Turbo +45 Qs', 'adm_gen30')],
     [Markup.button.callback('📊 Subject Bank Stats', 'adm_sub_stats'), Markup.button.callback('🔄 Sync DB & Reset Cooldown', 'adm_chk_db')],
     [Markup.button.callback(minCheckOn ? '🔴 3-User Lobby: OFF' : '🟢 3-User Lobby: ON', 'adm_tog_min'), Markup.button.callback('➕ Link Group/Channel', 'adm_add_grp')],
     [Markup.button.callback('📌 Pin Custom Message in Groups', 'adm_bcpin'), Markup.button.callback('📢 Normal Broadcast', 'adm_bc')],
@@ -2236,24 +2550,35 @@ const renderAdmin = async (ctx: any) => {
 };
 
 bot.command('admin', (ctx) => renderAdmin(ctx));
+bot.command('stats', (ctx) => renderAdmin(ctx));
 bot.action('adm_home', (ctx) => renderAdmin(ctx));
+
+// Quick Admin Shortcut: /seed [optional SUBJECT]
+bot.command('seed', async (ctx) => {
+  if (!isMaster(ctx.from?.id)) return;
+  const arg = ctx.message.text.split(/\s+/).slice(1).join(' ').trim().toUpperCase();
+  const target = arg && SYLLABUS_MAP[normalizeSubject(arg)] ? normalizeSubject(arg) : undefined;
+  await safeSend(ctx.chat.id, `⚡ *Groq Fast Seed चालू (${target || 'Auto-Lowest Subject'})...*`);
+  const r = await generateQuestionsBatch(target, true);
+  return safeSend(ctx.chat.id, r.ok ? `✅ *${r.provider}* से *${r.sub} (${r.topic})* के *+${r.count}* नए प्रश्न सेव हो गए!` : `ℹ️ ${escMd(r.error || 'No new Qs')}`);
+});
 
 bot.action('adm_sub_stats', async (ctx) => {
   if (!isMaster(ctx.from.id)) return;
-  const res = await pool.query('SELECT subject, COUNT(*) as c FROM questions GROUP BY subject ORDER BY c DESC').catch(() => ({ rows: [] }));
-  const map: Record<string, number> = {};
-  res.rows.forEach((r: any) => { map[r.subject] = Number(r.c); });
+  const { map, total: dbTotal } = await getSubjectStats(true);
 
   let msg = '📊 *SUBJECT-WISE QUESTION BANK STATS*\n━━━━━━━━━━━━━━━━━━━━━\n';
-  let total = 0;
+  let coreTotal = 0;
   const kb: any[][] = [];
   for (let i = 0; i < CORE_SUBJECTS.length; i++) {
     const s = CORE_SUBJECTS[i];
     const cnt = map[s] || 0;
-    total += cnt;
+    coreTotal += cnt;
     msg += `• *${s}:* ${cnt} Qs\n`;
   }
-  msg += `━━━━━━━━━━━━━━━━━━━━━\n📚 *Total Questions:* *${total}*\n👇 *किसी विषय में तुरंत +10 सवाल जोड़ने के लिए क्लिक करें:*`;
+  const otherCnt = Math.max(0, dbTotal - coreTotal);
+  if (otherCnt > 0) msg += `• *OTHER/LEGACY:* ${otherCnt} Qs\n`;
+  msg += `━━━━━━━━━━━━━━━━━━━━━\n📚 *Total Questions:* *${dbTotal}*\n👇 *किसी विषय में तुरंत +${SEED_BATCH_SIZE} सवाल जोड़ने के लिए क्लिक करें:*`;
 
   for (let i = 0; i < CORE_SUBJECTS.length; i += 2) {
     const row = [Markup.button.callback(`➕ ${CORE_SUBJECTS[i]}`, `adm_seedsub_${CORE_SUBJECTS[i]}`)];
@@ -2267,20 +2592,20 @@ bot.action('adm_sub_stats', async (ctx) => {
 bot.action(/^adm_seedsub_(.+)$/, async (ctx) => {
   if (!isMaster(ctx.from.id)) return;
   const sub = ctx.match[1];
-  await ctx.answerCbQuery(`Seeding +10 Qs for ${sub}...`);
-  const r = await generateQuestionsBatch(sub);
-  await safeSend(ctx.chat.id, r.ok ? `✅ *${r.provider}* से *${r.sub} (${r.topic})* के *+${r.count}* नए प्रश्न सेव हो गए!` : `ℹ️ ${escMd(r.error || 'No new Qs')}`);
+  await ctx.answerCbQuery(`Seeding +${SEED_BATCH_SIZE} Qs for ${sub}...`);
+  const r = await generateQuestionsBatch(sub, true);
+  await safeSend(ctx.chat?.id || ctx.from.id, r.ok ? `✅ *${r.provider}* से *${r.sub} (${r.topic})* के *+${r.count}* नए प्रश्न सेव हो गए!` : `ℹ️ ${escMd(r.error || 'No new Qs')}`);
   return renderAdmin(ctx);
 });
 
 bot.action('adm_set_keys', async (ctx) => {
   if (!isMaster(ctx.from.id)) return;
-  userStates.set(ctx.from.id, { action: 'ADD_AI_KEYS' });
+  userStates.set(ctx.from.id, { action: 'ADD_AI_KEYS', ts: Date.now() });
   await ctx.answerCbQuery();
   return safeSend(
-    ctx.chat.id,
+    ctx.chat?.id || ctx.from.id,
     '🔑 *Groq Multi-Key Booster:*\nआप यहाँ अतिरिक्त **Groq API Keys (`gsk_...`)** कॉमा (`,`) या नई लाइन में भेज सकते हैं।\n\n' +
-    '💡 *फायदा:* सारी Keys डेटाबेस में सेव हो जाएंगी और बॉट `openai/gpt-oss-20b`, `llama-3.3-70b`, `gpt-oss-120b` के साथ सभी Keys को रोटेट करके रोज़ हज़ारों प्रश्न सेव करेगा!\n*(रद्द करने के लिए /cancel लिखें)*'
+    '💡 *फायदा:* सारी Keys डेटाबेस में सेव हो जाएंगी और सीडर स्पीड अपने आप बढ़ जाएगी!\n*(रद्द करने के लिए /cancel लिखें)*'
   );
 });
 
@@ -2291,16 +2616,17 @@ bot.action('adm_chk_db', async (ctx) => {
   await runDatabaseAutoCleaner();
   modelCooldownUntil.clear();
   cachedGroqModels = null;
-  await safeSend(ctx.chat.id, ok ? '✅ *PostgreSQL कनेक्टेड है, Schema/Sequence सिंक हो गई है, और सभी Groq मॉडल कूलडाउन रीसेट कर दिए गए हैं!*' : '❌ *डेटाबेस एरर:* ' + dbStatusText);
+  scheduleNextAutoSeed(5000);
+  await safeSend(ctx.chat?.id || ctx.from.id, ok ? '✅ *PostgreSQL कनेक्टेड है, Indexes/Sequence सिंक हैं, और Groq कूलडाउन रीसेट कर दिए गए हैं!*' : '❌ *डेटाबेस एरर:* ' + dbStatusText);
   return renderAdmin(ctx);
 });
 
 bot.action('adm_add_grp', async (ctx) => {
   if (!isMaster(ctx.from.id)) return;
-  userStates.set(ctx.from.id, { action: 'ADD_GRP' });
+  userStates.set(ctx.from.id, { action: 'ADD_GRP', ts: Date.now() });
   await ctx.answerCbQuery();
   return safeSend(
-    ctx.chat.id,
+    ctx.chat?.id || ctx.from.id,
     '📢 *ग्रुप या चैनल को PostgreSQL में जोड़ने के लिए:*\nउसका `@username` भेजें या वहां से कोई मैसेज यहां Forward करें:'
   );
 });
@@ -2324,58 +2650,67 @@ bot.action('adm_tog_fac', async (ctx) => { if (!isMaster(ctx.from.id)) return; c
 
 bot.action('adm_gen10', async (ctx) => {
   if (!isMaster(ctx.from.id)) return;
-  await ctx.answerCbQuery('Seeding 10 Unique Questions via Groq...');
-  const r = await generateQuestionsBatch();
-  await safeSend(ctx.chat.id, r.ok ? '✅ *' + r.provider + '* से *' + r.sub + ' (' + r.topic + ')* के *+' + r.count + '* नए प्रश्न डेटाबेस में सेव हो गए!' : 'ℹ️ ' + escMd(r.error || 'No new Qs'));
+  await ctx.answerCbQuery(`Seeding +${SEED_BATCH_SIZE} Unique Questions via Groq...`);
+  const r = await generateQuestionsBatch(undefined, true);
+  await safeSend(ctx.chat?.id || ctx.from.id, r.ok ? '✅ *' + r.provider + '* से *' + r.sub + ' (' + r.topic + ')* के *+' + r.count + '* नए प्रश्न डेटाबेस में सेव हो गए!' : 'ℹ️ ' + escMd(r.error || 'No new Qs'));
   return renderAdmin(ctx);
 });
 
 bot.action('adm_gen30', async (ctx) => {
   if (!isMaster(ctx.from.id)) return;
-  await ctx.answerCbQuery('Turbo Seeding +30 Unique Questions...');
-  await safeSend(ctx.chat.id, '🚀 *Groq Turbo Seeder चालू:* 3 अलग-अलग मॉडल्स/विषयों से +30 यूनिक सवाल जोड़े जा रहे हैं...');
+  const chatId = ctx.chat?.id || ctx.from.id;
+  await ctx.answerCbQuery('Turbo Parallel Seeding +45 Unique Questions...');
+  await safeSend(chatId, '🚀 *Groq Parallel Turbo Seeder चालू:* 3 अलग-अलग मॉडल्स/विषयों से एक साथ +45 यूनिक सवाल जोड़े जा रहे हैं...');
   (async () => {
+    const results = await Promise.allSettled([
+      generateQuestionsBatch(undefined, true, 0),
+      generateQuestionsBatch(undefined, true, 1),
+      generateQuestionsBatch(undefined, true, 2)
+    ]);
     let totalAdded = 0;
     const notes: string[] = [];
-    for (let i = 0; i < 3; i++) {
-      const r = await generateQuestionsBatch();
-      if (r.ok) {
-        totalAdded += r.count;
-        notes.push(`✅ ${r.sub}: +${r.count} (${r.provider})`);
+    results.forEach((res, i) => {
+      if (res.status === 'fulfilled' && res.value.ok) {
+        totalAdded += res.value.count;
+        notes.push(`✅ ${res.value.sub}: +${res.value.count} (${res.value.provider})`);
       } else {
-        notes.push(`⚠️ Batch ${i + 1}: ${escMd(r.error || 'Failed')}`);
+        const errTxt = res.status === 'fulfilled' ? res.value.error : 'Failed';
+        notes.push(`⚠️ Batch ${i + 1}: ${escMd(errTxt || 'Failed')}`);
       }
-      await sleep(1500);
-    }
-    await safeSend(ctx.chat.id, '🎉 *Turbo Seed Complete:* कुल *+' + totalAdded + '* नए प्रश्न जुड़ गए!\n' + notes.join('\n'));
+    });
+    await safeSend(chatId, '🎉 *Parallel Turbo Seed Complete:* कुल *+' + totalAdded + '* नए प्रश्न जुड़ गए!\n' + notes.join('\n'));
   })();
   return renderAdmin(ctx);
 });
 
 bot.action('adm_start_all', async (ctx) => {
   if (!isMaster(ctx.from.id)) return;
-  const ist = new Date(Date.now() + 5.5 * 3600 * 1000);
-  const sub = getSubjectForHour(ist.getUTCHours());
+  const sub = getSubjectForHour(getISTDate().getUTCHours());
   const chs = await pool.query("SELECT chat_id FROM channels WHERE is_active=TRUE AND approval_status='APPROVED'").catch(() => ({ rows: [] }));
   if (chs.rows.length === 0) {
     return ctx.answerCbQuery('⚠️ कोई ग्रुप लिंक नहीं है! पहले "➕ Link Group/Channel" दबाकर ग्रुप जोड़ें।', { show_alert: true });
   }
-  for (const c of chs.rows) { startHourlySubjectTest(Number(c.chat_id), sub, 0, true); await sleep(350); }
-  await ctx.answerCbQuery('🚀 Instant Started ' + sub + ' in ' + chs.rows.length + ' groups!', { show_alert: true });
+  await ctx.answerCbQuery('🚀 Instant Starting ' + sub + ' in ' + chs.rows.length + ' groups!', { show_alert: true });
+  for (const c of chs.rows) {
+    startHourlySubjectTest(Number(c.chat_id), sub, 0, true);
+    await sleep(300);
+  }
 });
 
 bot.action('adm_stop_all', async (ctx) => {
   if (!isMaster(ctx.from.id)) return;
-  for (const cid of Array.from(activeTests.keys())) await stopTestInGroup(cid, true);
+  await Promise.allSettled(Array.from(activeTests.keys()).map((cid) => stopTestInGroup(cid, true)));
   await ctx.answerCbQuery('All tests paused!', { show_alert: true });
 });
 
 bot.action(/^pay_ok_(\d+)$/, async (ctx) => {
   if (!isMaster(ctx.from.id)) return;
   const targetUid = Number(ctx.match[1]);
-  const clearDate = new Date(Date.now() + 5.5 * 3600 * 1000).toLocaleDateString('hi-IN');
-  await pool.query('UPDATE users SET wallet_balance = 0, referral_count = 0, last_cleared_at = $1 WHERE telegram_id = $2', [clearDate, targetUid]);
-  await pool.query('UPDATE users SET referred_by = NULL WHERE referred_by = $1', [targetUid]).catch(() => {});
+  const clearDate = getISTDate().toLocaleDateString('hi-IN');
+  await Promise.all([
+    pool.query('UPDATE users SET wallet_balance = 0, referral_count = 0, last_cleared_at = $1 WHERE telegram_id = $2', [clearDate, targetUid]),
+    pool.query('UPDATE users SET referred_by = NULL WHERE referred_by = $1', [targetUid]).catch(() => {})
+  ]);
   await ctx.answerCbQuery('Marked Paid & Reset!', { show_alert: true });
   await safeSend(targetUid, '✅ *भुगतान सफल एवं रेफ़रल काउंटर रीसेट!*');
   await safeEdit(ctx, '✅ *User ' + targetUid + ' का पेमेंट क्लियर और काउंटर रीसेट कर दिया गया (' + clearDate + ')!*');
@@ -2383,8 +2718,8 @@ bot.action(/^pay_ok_(\d+)$/, async (ctx) => {
 
 const promptAdminInput = async (ctx: any, action: string, promptText: string) => {
   if (!isMaster(ctx.from.id)) return;
-  userStates.set(ctx.from.id, { action });
-  await safeSend(ctx.chat.id, promptText + '\n*(रद्द करने के लिए /cancel लिखें)*');
+  userStates.set(ctx.from.id, { action, ts: Date.now() });
+  await safeSend(ctx.chat?.id || ctx.from.id, promptText + '\n*(रद्द करने के लिए /cancel लिखें)*');
 };
 
 bot.action('adm_bc', (ctx) => promptAdminInput(ctx, 'BC_NORM', '📢 *Broadcast मैसेज भेजें:*'));
@@ -2423,9 +2758,11 @@ bot.on('message', async (ctx) => {
     const bal = Number(u?.wallet_balance || 0);
     if (bal < 99) return safeSend(ctx.chat.id, '❌ बैलेंस ₹99 से कम है।');
 
-    const clearDate = new Date(Date.now() + 5.5 * 3600 * 1000).toLocaleDateString('hi-IN');
-    await pool.query('UPDATE users SET wallet_balance = 0, referral_count = 0, last_cleared_at = $1 WHERE telegram_id = $2', [clearDate, uid]);
-    await pool.query('UPDATE users SET referred_by = NULL WHERE referred_by = $1', [uid]).catch(() => {});
+    const clearDate = getISTDate().toLocaleDateString('hi-IN');
+    await Promise.all([
+      pool.query('UPDATE users SET wallet_balance = 0, referral_count = 0, last_cleared_at = $1 WHERE telegram_id = $2', [clearDate, uid]),
+      pool.query('UPDATE users SET referred_by = NULL WHERE referred_by = $1', [uid]).catch(() => {})
+    ]);
 
     if (ADMIN_ID) {
       await safeSend(
@@ -2450,8 +2787,8 @@ bot.on('message', async (ctx) => {
   if (st.action === 'ADD_AI_KEYS' && 'text' in ctx.message) {
     const incomingKeys = ctx.message.text
       .split(/[\s,|;\n]+/)
-      .map(k => cleanEnv(k))
-      .filter(k => k.startsWith('gsk_') && k.length > 20);
+      .map((k) => cleanEnv(k))
+      .filter((k) => k.startsWith('gsk_') && k.length > 20);
 
     if (incomingKeys.length === 0) {
       return safeSend(ctx.chat.id, '❌ कोई मान्य Groq Key (`gsk_...`) नहीं मिली। कृपया सही Key भेजें।');
@@ -2463,7 +2800,8 @@ bot.on('message', async (ctx) => {
     modelCooldownUntil.clear();
     cachedGroqModels = null;
 
-    const r = await generateQuestionsBatch();
+    const r = await generateQuestionsBatch(undefined, true);
+    scheduleNextAutoSeed();
     await safeSend(ctx.chat.id, '✅ *' + incomingKeys.length + ' नई Groq Key(s) सेव हो गईं!*\n' + (r.ok ? '📡 *Test Seed:* +' + r.count + ' Qs via ' + r.provider : 'ℹ️ ' + escMd(r.error || 'No new Qs')));
     return renderAdmin(ctx);
   }
@@ -2488,8 +2826,10 @@ bot.on('message', async (ctx) => {
 
   if (st.action === 'BC_NORM' || st.action === 'BC_PIN') {
     const pin = st.action === 'BC_PIN';
-    const us = await pool.query('SELECT telegram_id FROM users').catch(() => ({ rows: [] }));
-    const gs = await pool.query('SELECT chat_id FROM channels WHERE is_active=TRUE').catch(() => ({ rows: [] }));
+    const [us, gs] = await Promise.all([
+      pool.query('SELECT telegram_id FROM users').catch(() => ({ rows: [] })),
+      pool.query('SELECT chat_id FROM channels WHERE is_active=TRUE').catch(() => ({ rows: [] }))
+    ]);
     for (const u of us.rows) { try { await ctx.telegram.copyMessage(u.telegram_id, ctx.chat.id, ctx.message.message_id); await sleep(80); } catch {} }
     for (const g of gs.rows) {
       try {
@@ -2515,9 +2855,11 @@ bot.on('message', async (ctx) => {
     }
     if (!cid || !link) return safeSend(ctx.chat.id, '❌ कृपया पोस्ट Forward करें या @username लिखें।');
     const num = st.action === 'SET_FSUB1' ? '1' : '2';
-    await setCfg('fsub' + num + '_id', cid);
-    await setCfg('fsub' + num + '_link', link);
-    await setCfg('fsub_enabled', 'true');
+    await Promise.all([
+      setCfg('fsub' + num + '_id', cid),
+      setCfg('fsub' + num + '_link', link),
+      setCfg('fsub_enabled', 'true')
+    ]);
     await safeSend(ctx.chat.id, '✅ FSub ' + num + ' Set!');
     return renderAdmin(ctx);
   }
@@ -2536,43 +2878,82 @@ bot.on('message', async (ctx) => {
 });
 
 // =========================================================
-// SAFE BOOT & GRACEFUL SHUTDOWN (ZERO 409 CONFLICT ON RESTART)
+// BACKGROUND TIMERS, SAFE BOOT & CLEAN GRACEFUL SHUTDOWN
 // =========================================================
+intervalHandles.push(
+  setInterval(async () => {
+    try {
+      await pool.query('SELECT 1');
+      dbStatusText = '🟢 PostgreSQL Connected & Active';
+    } catch (e: any) {
+      dbStatusText = '🔴 DB Disconnected (' + escMd(String(e?.message || '')).substring(0, 35) + ')';
+    }
+  }, 240000),
+  setInterval(runDatabaseAutoCleaner, 7200000),
+  setInterval(pruneMemoryCaches, 600000)
+);
+
 const launchBot = async () => {
+  if (isLaunching || isShuttingDown) return;
+  isLaunching = true;
   try {
     await initDB();
     await bot.telegram.deleteWebhook({ drop_pending_updates: true });
 
     setTimeout(() => {
+      if (isShuttingDown) return;
       runDatabaseAutoCleaner();
       autoResumeOnServerBoot();
-      generateQuestionsBatch();
-    }, 3000);
+      scheduleNextAutoSeed(4000);
+    }, 2500);
 
+    launchRetryDelay = 5000;
     await bot.launch({ dropPendingUpdates: true });
-    console.log('Professor AI Quiz Bot V9.2 Pro Successfully Launched!');
+    console.log('Professor AI Quiz Bot V10.0 Ultra-Fast Pro Successfully Launched!');
   } catch (e: any) {
-    console.error('Polling Error:', e?.message);
-    setTimeout(launchBot, 6000);
+    console.error('[Polling Error]', e?.message);
+    isLaunching = false;
+    if (!isShuttingDown) {
+      const wait = launchRetryDelay;
+      launchRetryDelay = Math.min(launchRetryDelay * 2, 30000);
+      setTimeout(launchBot, wait);
+    }
   }
 };
 
 launchBot();
 
 const gracefulShutdown = async (signal: string) => {
+  if (isShuttingDown) return;
+  isShuttingDown = true;
   console.log(`[SHUTDOWN] Received ${signal}, saving checkpoints & stopping cleanly...`);
+
+  if (autoSeedTimer) clearTimeout(autoSeedTimer);
+  for (const h of intervalHandles) clearInterval(h);
+  for (const t of cronTasks) {
+    try { t.stop(); } catch {}
+  }
+
+  const checkpointWrites: Promise<any>[] = [];
   for (const [cid, running] of activeTests.entries()) {
     clearInterval(running.timer);
     if (running.currentQ < 50) {
-      await pool.query(
-        "UPDATE channels SET checkpoints = jsonb_set(COALESCE(checkpoints, '{}'::jsonb), ARRAY[$1], to_jsonb($2::int)) WHERE chat_id = $3",
-        [running.subject, running.currentQ, cid]
-      ).catch(() => {});
+      checkpointWrites.push(
+        pool.query(
+          "UPDATE channels SET checkpoints = jsonb_set(COALESCE(checkpoints, '{}'::jsonb), ARRAY[$1], to_jsonb($2::int)) WHERE chat_id = $3",
+          [running.subject, running.currentQ, cid]
+        ).catch(() => {})
+      );
     }
   }
+  activeTests.clear();
+
   for (const s of soloSessions.values()) {
     if (s.nextTimer) clearTimeout(s.nextTimer);
   }
+  soloSessions.clear();
+
+  await Promise.allSettled(checkpointWrites);
   try { bot.stop(signal); } catch {}
   try { server.close(); } catch {}
   try { await pool.end(); } catch {}
