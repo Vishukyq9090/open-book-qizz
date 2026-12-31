@@ -9,7 +9,7 @@ on:
       limit:
         description: 'Number of approved questions to audit'
         required: true
-        default: '200'
+        default: '600'
       batch:
         description: 'Questions per Groq API call (1-15)'
         required: true
@@ -47,7 +47,7 @@ jobs:
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
-          LIMIT: ${{ inputs.limit || '200' }}
+          LIMIT: ${{ inputs.limit || '600' }}
           BATCH: ${{ inputs.batch || '10' }}
           SUBJECT: ${{ inputs.subject || '' }}
           DRY_RUN: ${{ inputs.dry_run || 'false' }}

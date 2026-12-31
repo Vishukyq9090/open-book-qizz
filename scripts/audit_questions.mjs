@@ -31,7 +31,14 @@ const args = Object.fromEntries(
 );
 
 const DATABASE_URL = (process.env.DATABASE_URL || '').trim();
-const GROQ_API_KEY = (process.env.GROQ_API_KEY || '').trim();
+const GROQ_API_KEYS = Array.from(
+  new Set(
+    String(process.env.GROQ_API_KEY || '')
+      .split(/[\s,|;\n]+/)
+      .map((k) => k.replace(/^['"]+|['"]+$/g, '').replace(/^Bearer\s+/i, '').trim())
+      .filter((k) => k.startsWith('gsk_') && k.length > 20)
+  )
+);
 const DRY_RUN = args['dry-run'] === 'true';
 const LIMIT = Math.max(1, Number(args.limit || 50));
 const BATCH = Math.min(15, Math.max(1, Number(args.batch || 10)));
@@ -41,14 +48,15 @@ const PRIMARY_MODEL = (args.model || process.env.AUDIT_MODEL || 'openai/gpt-oss-
 const MODEL_CANDIDATES = Array.from(
   new Set([PRIMARY_MODEL, 'llama-3.3-70b-versatile', 'openai/gpt-oss-20b'])
 );
-const exhaustedModels = new Set();
+const exhaustedPairs = new Set();
+let keyCursor = 0;
 
 if (!DATABASE_URL) {
   console.error('Missing DATABASE_URL env var.');
   process.exit(1);
 }
-if (!GROQ_API_KEY) {
-  console.error('Missing GROQ_API_KEY env var.');
+if (GROQ_API_KEYS.length === 0) {
+  console.error('Missing valid GROQ_API_KEY env var (supports comma-separated gsk_... keys).');
   process.exit(1);
 }
 
@@ -97,70 +105,84 @@ async function reviewBatch(rows) {
   }));
 
   let lastErr = null;
-  for (const model of MODEL_CANDIDATES) {
-    if (exhaustedModels.has(model)) continue;
+  const startKey = keyCursor++;
+  for (let mIdx = 0; mIdx < MODEL_CANDIDATES.length; mIdx++) {
+    const model = MODEL_CANDIDATES[mIdx];
     const isGptOss = model.startsWith('openai/gpt-oss');
-    const body = {
-      model,
-      messages: [
-        {
-          role: 'system',
-          content:
-            'You are a strict Indian competitive exam fact-checker (UPSC/UPPSC/SSC/Railway/Hindi/English/STEM). ' +
-            'Mark valid=false for ANY item with: (1) wrong fact/date/article/act name, ' +
-            '(2) calculation or unit mismatch between question, explanation, and ans, ' +
-            '(3) grammar/blank mismatch, (4) nonsensical Hindi/Sanskrit sandhi/prefix/suffix, ' +
-            '(5) ambiguous or multiple right answers, or (6) suspicious/fabricated [Year] Exam PYQ tag. ' +
-            'When unsure, set valid=false and give a concise reason (<= 100 chars). ' +
-            'Return JSON: {"reviews":[{"id":123,"valid":true,"reason":"ok"}]}.'
+
+    for (let kOffset = 0; kOffset < GROQ_API_KEYS.length; kOffset++) {
+      const kIdx = (startKey + kOffset) % GROQ_API_KEYS.length;
+      const gKey = GROQ_API_KEYS[kIdx];
+      const pairKey = `${kIdx}:${model}`;
+      if (exhaustedPairs.has(pairKey)) continue;
+
+      const body = {
+        model,
+        messages: [
+          {
+            role: 'system',
+            content:
+              'You are a strict Indian competitive exam fact-checker (UPSC/UPPSC/SSC/Railway/Hindi/English/STEM). ' +
+              'Mark valid=false for ANY item with: (1) wrong fact/date/article/act name, ' +
+              '(2) calculation or unit mismatch between question, explanation, and ans, ' +
+              '(3) grammar/blank mismatch, (4) nonsensical Hindi/Sanskrit sandhi/prefix/suffix, ' +
+              '(5) ambiguous or multiple right answers, or (6) suspicious/fabricated [Year] Exam PYQ tag. ' +
+              'When unsure, set valid=false and give a concise reason (<= 100 chars). ' +
+              'Return JSON: {"reviews":[{"id":123,"valid":true,"reason":"ok"}]}.'
+          },
+          { role: 'user', content: JSON.stringify(payload) }
+        ],
+        temperature: 0.0,
+        max_completion_tokens: isGptOss ? 3500 : 2500,
+        response_format: isGptOss
+          ? { type: 'json_schema', json_schema: { name: 'audit_batch', strict: true, schema: AUDIT_SCHEMA } }
+          : { type: 'json_object' }
+      };
+      if (isGptOss) body.reasoning_effort = 'medium';
+
+      const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${gKey}`
         },
-        { role: 'user', content: JSON.stringify(payload) }
-      ],
-      temperature: 0.0,
-      max_completion_tokens: isGptOss ? 3500 : 2500,
-      response_format: isGptOss
-        ? { type: 'json_schema', json_schema: { name: 'audit_batch', strict: true, schema: AUDIT_SCHEMA } }
-        : { type: 'json_object' }
-    };
-    if (isGptOss) body.reasoning_effort = 'medium';
+        body: JSON.stringify(body)
+      });
 
-    const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${GROQ_API_KEY}`
-      },
-      body: JSON.stringify(body)
-    });
+      if (!res.ok) {
+        const errText = await res.text().catch(() => '');
+        lastErr = new Error(`Groq key#${kIdx + 1} ${model} HTTP ${res.status}: ${errText.slice(0, 200)}`);
+        if (res.status === 401) {
+          exhaustedPairs.add(pairKey);
+          console.warn(`Invalid key#${kIdx + 1} for ${model}; trying next...`);
+          continue;
+        }
+        if (res.status === 429 && /tokens per day|requests per day|TPD|RPD/i.test(errText)) {
+          exhaustedPairs.add(pairKey);
+          console.warn(`Daily quota exhausted for key#${kIdx + 1} ${model}; trying next...`);
+          continue;
+        }
+        if (res.status === 429 || res.status === 404 || res.status === 400) {
+          continue;
+        }
+        throw lastErr;
+      }
 
-    if (!res.ok) {
-      const errText = await res.text().catch(() => '');
-      lastErr = new Error(`Groq ${model} HTTP ${res.status}: ${errText.slice(0, 200)}`);
-      if (res.status === 429 && /tokens per day|TPD/i.test(errText)) {
-        exhaustedModels.add(model);
-        console.warn(`Daily quota exhausted for ${model}; trying fallback model...`);
-        continue;
-      }
-      if (res.status === 429 || res.status === 404 || res.status === 400) {
-        continue;
-      }
-      throw lastErr;
+      const data = await res.json();
+      const raw = String(data?.choices?.[0]?.message?.content || '')
+        .replace(/<think>[\s\S]*?<\/think>/gi, '')
+        .replace(/```json/gi, '')
+        .replace(/```/g, '')
+        .trim();
+
+      const parsed = JSON.parse(raw);
+      return {
+        model,
+        reviews: Array.isArray(parsed?.reviews) ? parsed.reviews : []
+      };
     }
-
-    const data = await res.json();
-    const raw = String(data?.choices?.[0]?.message?.content || '')
-      .replace(/<think>[\s\S]*?<\/think>/gi, '')
-      .replace(/```json/gi, '')
-      .replace(/```/g, '')
-      .trim();
-
-    const parsed = JSON.parse(raw);
-    return {
-      model,
-      reviews: Array.isArray(parsed?.reviews) ? parsed.reviews : []
-    };
   }
-  throw lastErr || new Error('All audit models exhausted');
+  throw lastErr || new Error('All audit keys/models exhausted');
 }
 
 async function main() {
