@@ -35,11 +35,11 @@ jobs:
         uses: actions/cache@v4
         with:
           path: node_modules
-          key: ${{ runner.os }}-node22-${{ hashFiles('package.json') }}
+          key: ${{ runner.os }}-node22-${{ hashFiles('package.json', 'package-lock.json') }}
 
       - name: Install Dependencies
         if: steps.cache-deps.outputs.cache-hit != 'true'
-        run: npm install --no-audit --no-fund
+        run: npm ci --no-audit --no-fund
 
       - name: Build TypeScript
         id: build
@@ -49,7 +49,7 @@ jobs:
         id: run_bot
         env:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
-          ADMIN_ID: ${{ secrets.ADMIN_ID || '7412791600' }}
+          ADMIN_ID: ${{ secrets.ADMIN_ID }}
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
         run: timeout --signal=SIGTERM --kill-after=20s 19500s npm start || true
