@@ -211,6 +211,16 @@ export const bumpSubjectStatCache = (subject: string, delta: number, isVerified:
   }
 };
 
+export const promoteStatToVerified = (subject: string, wasInActiveBank: boolean): void => {
+  if (!subjectStatsCache) return;
+  if (!wasInActiveBank) {
+    subjectStatsCache.map[subject] = (subjectStatsCache.map[subject] || 0) + 1;
+    subjectStatsCache.total += 1;
+  }
+  subjectStatsCache.verifiedMap[subject] = (subjectStatsCache.verifiedMap[subject] || 0) + 1;
+  subjectStatsCache.verifiedTotal += 1;
+};
+
 export const initDB = async (): Promise<boolean> => {
   try {
     await pool.query('SELECT 1');
@@ -245,10 +255,19 @@ export const initDB = async (): Promise<boolean> => {
       'ALTER TABLE questions ADD COLUMN IF NOT EXISTS verified_by TEXT',
       'ALTER TABLE questions ADD COLUMN IF NOT EXISTS verified_at TIMESTAMPTZ',
       'ALTER TABLE questions ADD COLUMN IF NOT EXISTS review_note TEXT',
+      'ALTER TABLE questions ADD COLUMN IF NOT EXISTS verify_confidence SMALLINT',
+      'ALTER TABLE questions ADD COLUMN IF NOT EXISTS repair_attempts SMALLINT NOT NULL DEFAULT 0',
+      'ALTER TABLE questions ADD COLUMN IF NOT EXISTS next_repair_at TIMESTAMPTZ',
+      'ALTER TABLE questions ADD COLUMN IF NOT EXISTS evidence_url TEXT',
+      'ALTER TABLE questions ADD COLUMN IF NOT EXISTS repaired_at TIMESTAMPTZ',
+      'ALTER TABLE questions ADD COLUMN IF NOT EXISTS repaired_from_note TEXT',
       "CREATE UNIQUE INDEX IF NOT EXISTS idx_questions_q_hash ON questions(q_hash) WHERE q_hash IS NOT NULL",
       "CREATE INDEX IF NOT EXISTS idx_questions_verified_pick ON questions(subject, difficulty, is_pyq, rand_key) WHERE status = 'verified'",
       "CREATE INDEX IF NOT EXISTS idx_questions_verified_sub_rand ON questions(subject, rand_key) WHERE status = 'verified'",
       "CREATE INDEX IF NOT EXISTS idx_questions_verified_global_rand ON questions(rand_key) WHERE status = 'verified'",
+      "CREATE INDEX IF NOT EXISTS idx_questions_needs_repair ON questions(next_repair_at NULLS FIRST, id ASC) WHERE status = 'needs_review' AND repair_attempts < 3",
+      "CREATE INDEX IF NOT EXISTS idx_questions_pending_review ON questions(id ASC) WHERE status = 'pending_review'",
+      "CREATE INDEX IF NOT EXISTS idx_questions_approved_id ON questions(id ASC) WHERE status = 'approved'",
       'CREATE INDEX IF NOT EXISTS idx_questions_status_sub ON questions(status, subject)',
       'CREATE UNIQUE INDEX IF NOT EXISTS idx_asked_history_chat_qid ON asked_history(chat_id, question_id)',
       'CREATE INDEX IF NOT EXISTS idx_asked_history_asked_at ON asked_history(asked_at)',
@@ -283,6 +302,7 @@ export const initDB = async (): Promise<boolean> => {
       `INSERT INTO bot_settings (key, value) VALUES
         ('fsub_enabled', 'false'), ('min_participants_enabled', 'true'),
         ('service_clean_enabled', 'true'), ('factory_on', 'false'),
+        ('verifier_on', 'true'), ('auto_repair_on', 'true'), ('verifier_web_search', 'true'),
         ('gift_tagline', '${DEFAULT_GIFT_TAGLINE.replace(/'/g, "''")}'),
         ('seo_tags', '#UPSC #UPPSC #SSC #RailwayExams #LiveQuiz #TestSeries #DailyGK #ProfessorBot')
        ON CONFLICT (key) DO NOTHING`
@@ -297,7 +317,7 @@ export const initDB = async (): Promise<boolean> => {
     await syncQuestionsSequence();
     await getSubjectStats(true);
     dbStatusText = 'PostgreSQL Connected & Active';
-    console.log('[DB] Professor V11 Modular DB Ready!');
+    console.log('[DB] Professor V12 Self-Healing AI DB Ready!');
     return true;
   } catch (err) {
     dbStatusText = 'DB Connection Error';

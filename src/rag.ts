@@ -1,6 +1,8 @@
 import { fetchWithTimeout, getTodayKey } from './config';
 import { logErr, pool } from './db';
-import { collectGroqKeys } from './seeder';
+import { collectGroqKeys } from './groqClient';
+
+let ragKeyCursor = 0;
 
 const explainCache = new Map<number, { text: string; ts: number }>();
 const dailyUserCount = new Map<string, number>();
@@ -51,7 +53,7 @@ export const explainQuestionGrounded = async (
     dailyUserCount.set(quotaKey, used + 1);
     const r = await fetchWithTimeout('https://api.groq.com/openai/v1/chat/completions', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${keys[0]}` },
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${keys[(ragKeyCursor++) % keys.length]}` },
       body: JSON.stringify({
         model: 'openai/gpt-oss-20b',
         temperature: 0.2,

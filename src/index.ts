@@ -21,6 +21,11 @@ import {
   collectGroqKeys, generateQuestionsBatch, lastSeedReport, pruneSeederCooldowns,
   resetSeederCooldowns, SEED_BATCH_SIZE, todaySeededCount
 } from './seeder';
+import {
+  BACKLOG_PRIORITY_THRESHOLD, getVerifierTelemetry, repairAndReverifyOne,
+  runAuditBatch, runAutonomousVerificationTick
+} from './verifier';
+import { pruneEvidenceCache } from './webGrounding';
 
 dotenv.config();
 
@@ -98,13 +103,14 @@ const server = http.createServer((req, res) => {
     res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
     return res.end(JSON.stringify({
       status: 'ok',
-      version: 'V11 Modular (Stars Only)',
+      version: 'V12 Self-Healing AI (Stars Only)',
       mode: WEBHOOK_URL ? 'webhook' : 'polling',
       uptimeSec: Math.floor((Date.now() - BOOT_TIME) / 1000),
       db: dbStatusText,
       activeGroupTests: activeTests.size,
       activeSoloSessions: soloSessions.size,
-      todaySeeded: todaySeededCount
+      todaySeeded: todaySeededCount,
+      verifier: getVerifierTelemetry()
     }));
   }
   if (urlPath === '/metrics') {
@@ -114,7 +120,8 @@ const server = http.createServer((req, res) => {
       activeSoloSessions: soloSessions.size,
       pollCacheSize: pollCache.size,
       todaySeeded: todaySeededCount,
-      groqKeysConfigured: collectGroqKeys().length
+      groqKeysConfigured: collectGroqKeys().length,
+      verifier: getVerifierTelemetry()
     }));
   }
   res.writeHead(404);
@@ -370,10 +377,10 @@ const submitQuestionReport = async (ctx: any, qid: number, reason: string) => {
 
   if (isMaster(ctx.from.id) || count >= 2) {
     await pool.query(
-      "UPDATE questions SET status='needs_review', review_note=$2 WHERE id=$1 AND status IN ('approved','verified')",
+      "UPDATE questions SET status='needs_review', review_note=$2, repair_attempts=0, next_repair_at=NOW() WHERE id=$1 AND status IN ('approved','verified')",
       [qid, `auto-quarantine (${count} reports): ${reason}`.substring(0, 180)]
     ).catch(() => {});
-    return `✅ प्रश्न <b>#${qid}</b> को review queue में भेज दिया गया है — अब यह क्विज़ में नहीं आएगा।`;
+    return `✅ प्रश्न <b>#${qid}</b> को AI Self-Healing queue में भेज दिया गया है — यह क्विज़ से हट गया है और AI इसे web-verify करके सही करेगा।`;
   }
   return `🙏 धन्यवाद! प्रश्न <b>#${qid}</b> की रिपोर्ट दर्ज हो गई (${count}/2 पर auto-review)।`;
 };
@@ -1294,27 +1301,35 @@ bot.on('my_chat_member', async (ctx) => {
 // =========================================================
 const renderAdmin = async (ctx: any) => {
   if (!isMaster(ctx.from?.id)) return ctx.reply('केवल मास्टर एडमिन के लिए।');
-  const [uRes, gRes, qStats, revRes, payRes, facOn, fsubOn, minCfg] = await Promise.all([
+  const [uRes, gRes, qStats, revRes, payRes, facOn, verOn, webOn, fsubOn, minCfg] = await Promise.all([
     pool.query('SELECT COUNT(*)::int AS c FROM users').catch(() => ({ rows: [{ c: 0 }] })),
     pool.query('SELECT COUNT(*)::int AS c FROM channels WHERE is_active=TRUE').catch(() => ({ rows: [{ c: 0 }] })),
     getSubjectStats(),
     pool.query("SELECT COUNT(*) FILTER (WHERE status IN ('needs_review','pending_review'))::int AS q_rev FROM questions").catch(() => ({ rows: [{ q_rev: 0 }] })),
     pool.query("SELECT COUNT(*)::int AS p_cnt FROM payout_requests WHERE status='pending'").catch(() => ({ rows: [{ p_cnt: 0 }] })),
     getCfg('factory_on'),
+    getCfg('verifier_on'),
+    getCfg('verifier_web_search'),
     getCfg('fsub_enabled'),
     getCfg('min_participants_enabled')
   ]);
+  const vStat = getVerifierTelemetry();
 
   const html =
-    `👑 <b>MASTER ADMIN (V11 Modular)</b>\n` +
-    `• DB: ${escHtml(dbStatusText)} | Groq Env Keys: <b>${collectGroqKeys().length}</b>\n` +
+    `👑 <b>MASTER ADMIN (V12 Self-Healing AI)</b>\n` +
+    `• DB: ${escHtml(dbStatusText)} | Groq Keys: <b>${vStat.groq.keysConfigured}</b> (cooling: ${vStat.groq.coolingPairs})\n` +
     `• Users: <b>${uRes.rows[0].c}</b> | Groups: <b>${gRes.rows[0].c}</b> | Live: <b>${activeTests.size}</b>\n` +
     `• Active Bank: <b>${qStats.total}</b> (✓ <b>${qStats.verifiedTotal}</b> Verified)\n` +
-    `• Review Queue: <b>${revRes.rows[0].q_rev}</b> | Pending Payouts: <b>${payRes.rows[0].p_cnt}</b>\n` +
-    `• Seeder: <b>${facOn === 'true' ? 'ON' : 'PAUSED'}</b> | ${escHtml(lastSeedReport)}`;
+    `• Review Queue: <b>${revRes.rows[0].q_rev}</b> (Ready Repair: <b>${vStat.readyToRepair}</b>) | Payouts: <b>${payRes.rows[0].p_cnt}</b>\n` +
+    `• <b>AI Verifier:</b> ${verOn !== 'false' ? '🟢 ON' : '⏸ PAUSED'} | Web Search: ${webOn !== 'false' ? 'ON' : 'OFF'}\n` +
+    `• <b>Today:</b> ✓${vStat.todayVerified} Verified | 🔧${vStat.todayHealed} Healed | ⚠️${vStat.todayFlagged} Flagged | 🗄${vStat.todayArchived} Archived\n` +
+    `• <i>${escHtml(vStat.lastAction)}</i>\n` +
+    `• Seeder: <b>${facOn === 'true' ? 'AUTO' : 'PAUSED'}</b> | ${escHtml(lastSeedReport)}`;
 
   const kb: any[][] = [
-    [Markup.button.callback(`🔎 Review Queue (${revRes.rows[0].q_rev})`, 'adm_review'), Markup.button.callback('📈 Analytics KPIs', 'adm_kpis')],
+    [Markup.button.callback(`🔧 Repair 1 Now`, 'adm_rep1'), Markup.button.callback(`🔎 Audit 5 Now`, 'adm_aud5')],
+    [Markup.button.callback(verOn !== 'false' ? '⏸ Pause Verifier' : '▶️ Resume Verifier', 'adm_tog_ver'), Markup.button.callback(webOn !== 'false' ? '🌐 Web Search ON' : '🌐 Web Search OFF', 'adm_tog_web')],
+    [Markup.button.callback(`📋 Review Queue (${revRes.rows[0].q_rev})`, 'adm_review'), Markup.button.callback('📈 Analytics KPIs', 'adm_kpis')],
     [Markup.button.callback(`💸 Payouts (${payRes.rows[0].p_cnt})`, 'adm_payouts'), Markup.button.callback(`⚡ Seed +${SEED_BATCH_SIZE} Qs`, 'adm_gen10')],
     [Markup.button.callback(facOn === 'true' ? '⏸ Pause Seeder' : '▶️ Resume Seeder', 'adm_tog_fac'), Markup.button.callback(minCfg !== 'false' ? '🔴 3-User Lobby OFF' : '🟢 3-User Lobby ON', 'adm_tog_min')],
     [Markup.button.callback(fsubOn === 'true' ? '🔴 FSub OFF' : '🟢 FSub ON', 'adm_tog_fsub'), Markup.button.callback('🔄 Sync DB & Reset', 'adm_chk_db')],
@@ -1345,8 +1360,26 @@ const renderReviewNext = async (ctx: any) => {
 
 bot.command('admin', renderAdmin);
 bot.command('stats', renderAdmin);
+bot.command('audit', renderAdmin);
+bot.command('verifier', renderAdmin);
 bot.action('adm_home', renderAdmin);
 bot.action('adm_review', renderReviewNext);
+bot.action('adm_tog_ver', async (ctx) => { if (!isMaster(ctx.from.id)) return; await setCfg('verifier_on', (await getCfg('verifier_on')) === 'false' ? 'true' : 'false'); return renderAdmin(ctx); });
+bot.action('adm_tog_web', async (ctx) => { if (!isMaster(ctx.from.id)) return; await setCfg('verifier_web_search', (await getCfg('verifier_web_search')) === 'false' ? 'true' : 'false'); return renderAdmin(ctx); });
+bot.action('adm_rep1', async (ctx) => {
+  if (!isMaster(ctx.from.id)) return;
+  await ctx.answerCbQuery('Web-verifying & repairing 1 flagged Q...');
+  const r = await repairAndReverifyOne();
+  await safeSend(ctx.chat?.id || ctx.from.id, `🔧 ${escHtml(r.summary)}`);
+  return renderAdmin(ctx);
+});
+bot.action('adm_aud5', async (ctx) => {
+  if (!isMaster(ctx.from.id)) return;
+  await ctx.answerCbQuery('Auditing 5 queued Qs...');
+  const r = await runAuditBatch(5);
+  await safeSend(ctx.chat?.id || ctx.from.id, `🔎 ${escHtml(r.summary)}`);
+  return renderAdmin(ctx);
+});
 bot.action(/^rev_ok_(\d+)$/, async (ctx) => {
   if (!isMaster(ctx.from.id)) return;
   await pool.query("UPDATE questions SET status='verified', verified_by='admin-manual', verified_at=NOW(), review_note=NULL WHERE id=$1", [Number(ctx.match[1])]);
@@ -1499,11 +1532,26 @@ bot.on('message', async (ctx) => {
 const scheduleNextAutoSeed = async (delayMs?: number) => {
   if (isShuttingDown) return;
   if (autoSeedTimer) clearTimeout(autoSeedTimer);
-  const nextMs = delayMs || Math.max(45000, Math.round(120000 / Math.max(1, collectGroqKeys().length)));
+  const keyCount = Math.max(1, collectGroqKeys().length);
+  const nextMs = delayMs || Math.max(18000, Math.round(54000 / keyCount));
   autoSeedTimer = setTimeout(async () => {
     if (isShuttingDown) return;
-    const r = await generateQuestionsBatch().catch(() => ({ allRateLimited: false } as any));
-    scheduleNextAutoSeed(r?.allRateLimited ? 180000 : undefined);
+    try {
+      const vt = await runAutonomousVerificationTick();
+      if (vt.rateLimited) {
+        return scheduleNextAutoSeed(180000);
+      }
+      // Once backlog drains below threshold, automatically seed fresh web-grounded double-verified questions!
+      if (vt.backlogRemaining <= BACKLOG_PRIORITY_THRESHOLD) {
+        const sr = await generateQuestionsBatch().catch(() => ({ allRateLimited: false } as any));
+        if (sr?.allRateLimited) return scheduleNextAutoSeed(180000);
+      }
+      if (vt.didWork) return scheduleNextAutoSeed(nextMs);
+      return scheduleNextAutoSeed(60000);
+    } catch (err) {
+      logErr('autonomousWorker', err);
+      return scheduleNextAutoSeed(60000);
+    }
   }, nextMs);
 };
 
@@ -1513,7 +1561,7 @@ intervalHandles.push(
     catch { setDbStatusText('DB Disconnected'); }
   }, 240000),
   setInterval(runDatabaseAutoCleaner, 7200000),
-  setInterval(pruneMemoryCaches, 600000)
+  setInterval(() => { pruneMemoryCaches(); pruneEvidenceCache(); }, 600000)
 );
 
 const launchBot = async () => {
@@ -1537,7 +1585,7 @@ const launchBot = async () => {
       await bot.telegram.deleteWebhook({ drop_pending_updates: true });
       launchRetryDelay = 5000;
       await bot.launch({ dropPendingUpdates: true });
-      console.log('[BOT] Running in POLLING mode (V11 Modular)');
+      console.log('[BOT] Running in POLLING mode (V12 Self-Healing AI)');
     }
   } catch (err) {
     logErr('launchBot', err);

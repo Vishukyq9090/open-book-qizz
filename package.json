@@ -1,7 +1,7 @@
 {
   "name": "open-book-qizz",
-  "version": "4.0.0",
-  "description": "Professor AI Quiz Bot V11 Modular (Telegram Stars Only + Verified-First + Webhook/Polling Ready)",
+  "version": "5.0.0",
+  "description": "Professor AI Quiz Bot V12 Self-Healing AI (Stars Only + Web-Grounded Fact Verifier)",
   "main": "dist/index.js",
   "engines": {
     "node": ">=20.0.0"

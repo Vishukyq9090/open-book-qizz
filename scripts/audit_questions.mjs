@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 /**
- * Offline Cross-Model Question Bank Auditor (Zero-Deletion!)
+ * Optional Local CLI Question Bank Auditor (Zero-Deletion!)
+ * NOTE: GitHub Actions workflows have been removed; live 24x7 self-healing
+ *       fact-verification + web-grounded repair now runs automatically in src/verifier.ts on Northflank.
  * ---------------------------------------------------------
  * Never deletes rows. Only updates:
  *   - status = 'verified'     (passed strict fact/math/grammar check)
