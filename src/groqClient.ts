@@ -156,7 +156,13 @@ export const callGroqJson = async <T = any>(opts: GroqJsonCallOptions): Promise<
 
   const modelOrder = opts.preferModels && opts.preferModels.length > 0
     ? opts.preferModels
-    : GROQ_PRIORITY_MODELS;
+    : (() => {
+        if (!opts.excludeModel) return GROQ_PRIORITY_MODELS;
+        const exFamily = opts.excludeModel.split('/')[0];
+        const otherFamilies = GROQ_PRIORITY_MODELS.filter((m) => m !== opts.excludeModel && m.split('/')[0] !== exFamily);
+        const sameFamilyOthers = GROQ_PRIORITY_MODELS.filter((m) => m !== opts.excludeModel && m.split('/')[0] === exFamily);
+        return [...otherFamilies, ...sameFamilyOthers];
+      })();
 
   for (let mIdx = 0; mIdx < modelOrder.length; mIdx++) {
     const model = modelOrder[mIdx];
